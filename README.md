@@ -3,9 +3,10 @@
 Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、Muse から自分の Windows PC を操作させたりするためのツールです。
 
 - `chat`: Muse とチャットする（対話式・1回送信）
+- `call`: Muse と音声通話・ビデオ通話をする
 - `serve`: 常駐サービスとして起動し、Muse からの PC 操作コマンド（ファイル操作・シェル実行など）を受け付ける
 
-> **実機未検証です。** このリポジトリの chat 層は muse-windows-chat から引き継いだもので、ライブ通信の検証はそちらで済んでいますが、このハーネスとしての動作（特に `serve`・`api`）は Windows 実機での初回確認がまだです。PC での初回確認が必要です。
+> **実機未検証です。** このリポジトリの chat 層は muse-windows-chat から引き継いだもので、ライブ通信の検証はそちらで済んでいますが、このハーネスとしての動作（特に `serve`・`api`・`call`）は Windows 実機での初回確認がまだです。PC での初回確認が必要です。
 
 ## 関連リポジトリ・記事
 
@@ -67,6 +68,58 @@ muse-win-harness chat --message "こんにちは" --send-only
 muse-win-harness chat --message "テスト" --session 281e1da5-fbe2-4c05-b1ff-680cec329372
 ```
 
+### call: Muse と通話する
+
+音声通話（マイクとスピーカーを使います）:
+
+```bat
+muse-win-harness call --voice
+```
+
+ビデオ通話（`--video-player` がない場合、映像は受信するだけで表示しません）:
+
+```bat
+muse-win-harness call --video --video-player auto
+```
+
+通話の終了は Ctrl-C・`/quit`・`/exit`・標準入力の EOF です。WAV モードでは入力 WAV の終わり（その後 2 秒の猶予を置いて終了）でも終わります。終了時は `/voice/end-call` を送り、VM の承認（`end_call_acknowledged`）を確認してから終了します。
+
+マイクとスピーカーの代わりに WAV ファイルで通話する（テスト用。PCM16LE モノラル 24 kHz）:
+
+```bat
+muse-win-harness call --voice --in-wav in.wav --out-wav out.wav
+```
+
+映像をファイルに保存する・プレイヤーを指定する（`--video` と併用）:
+
+```bat
+muse-win-harness call --video --video-out call.h264
+muse-win-harness call --video --video-player mpv
+```
+
+オプション:
+
+| オプション | 説明 |
+| --- | --- |
+| `--voice` / `--video` | 音声通話／ビデオ通話（既定は音声。どちらも付けなければ音声） |
+| `--live` | マイクとスピーカーを使う（既定。`--in-wav`/`--out-wav` と排他） |
+| `--in-wav` / `--out-wav` | 入力・出力 WAV（両方指定。`--live` の代わり） |
+| `--full-duplex` | スピーカーのマイクゲートを切る（ヘッドホン使用時） |
+| `--mic-threshold 0-32767` | RMS マイクゲート（0 で無効。既定 0） |
+| `--mic-stats` | 通話後にマイクのミュート量を表示（音声のみ） |
+| `--idle-timeout 秒` | 無音が続いたら切る（既定 45） |
+| `--overall-timeout 秒` | 通話の最大秒数（既定 300） |
+| `--session SESSION_ID` | 通話するサイドチャット（新しい ID で新規作成） |
+| `--video-out FILE` | 映像を H.264 で保存（`-` で標準出力） |
+| `--video-player [PLAYER]` | 映像を表示する（auto / mpv / ffplay / 任意のコマンド） |
+| `--vm` / `--no-wake` / `--credentials-dir` | `chat` と同じ |
+
+備考:
+
+- ビデオ通話には libopus が必要です（`VideoCall` が起動時に確認します）。
+- 音声通話では Muse の発言が文字起こし（transcript）としてそのまま表示されます。
+- **実機未検証です。** 通話の発信・音声・映像・終了はすべて Windows 実機での初回確認がまだです。
+
 ### serve: 常駐サービスとして起動する
 
 ```bat
@@ -86,6 +139,11 @@ muse-win-harness serve --yolo
 | `--yolo` | 全コマンドを許可する（明示的な opt-in。既定は確認モード） |
 | `--session SESSION_ID` | 専用のサイドチャットで待機する |
 | `--credentials-dir DIR` | 認証情報ディレクトリの指定（既定: `%LOCALAPPDATA%\MuseGadgetPair`） |
+| `--reconnect-attempts N` | 切断後の再接続回数の上限（既定 0 = 無制限） |
+| `--reconnect-delay 秒` | 最初の再接続までの待ち時間（既定 1。回ごとに倍増） |
+| `--reconnect-max-delay 秒` | 再接続の待ち時間の上限（既定 60） |
+
+切断時は自動で再接続します（既定では無制限に試みます）。待ち時間は 1 秒から始まり、回ごとに倍増して 60 秒で頭打ちになります（1, 2, 4, 8, 16, 32, 60, 60… 秒）。無制限を既定にした理由：常駐サービスが一時的なネットワーク切断や VM のスリープで終了してしまっては意味がないためです。止めるときは Ctrl-C か `POST /api/serve/stop` を使います。再接続しないのは、ペアリングが切れた場合（未ペアリング・認証拒否・Muse 側からのペア解除）だけです。その場合はエラーを表示して終了コード 1 で終了します。
 
 ## Muse から使えるコマンド一覧（serve 時）
 
@@ -157,7 +215,7 @@ muse-win-harness api
 ### `serve` がすぐ終了する／つながらない
 
 - `muse-win-harness chat --message "テスト"` でまず通信自体を確認してください。chat が通れば認証情報と VM は生きています。
-- `serve` は切断時に終了コード 1 で終了します（自動再接続はありません）。起動し直してください。
+- `serve` は切断時に自動で再接続します（既定では無制限）。再接続せずに終了するのは、ペアリングが切れた場合だけです。その場合はペアリングし直してください。
 
 ### exe ビルドが失敗する
 
