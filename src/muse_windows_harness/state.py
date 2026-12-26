@@ -15,6 +15,9 @@ Files in the state directory (0600 where the platform allows it):
   the refresh token it presented (as a SHA-256 prefix, never the token) and
   when. A rotation of the same token is held for 5 minutes after that, so a
   retry can't spend the server's one-token grace.
+- ``api-token.txt`` — the local API token for ``muse-win-harness api``
+  (the desktop app sends it as ``X-Harness-Token``). Random on first use;
+  the file is never printed or logged.
 
 Token values are never printed or logged. Only the first 12 characters
 (the hint gadgets.muse.ai shows) are stored in ``pairing.json``.
@@ -37,6 +40,7 @@ CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_FILE = "sdk_token"
 ROTATION_FILE = "rotation.json"
+API_TOKEN_FILE = "api-token.txt"
 
 # A rotation that may have reached the API with no answer kept holds its
 # refresh token this long: the server takes a refresh token one rotation
@@ -268,3 +272,33 @@ def end_rotation(directory: Path | None = None) -> None:
     """Close the journal: the rotated pair is saved, or the request provably
     never used the token."""
     delete_json(ROTATION_FILE, directory)
+
+
+# -- local API token ------------------------------------------------------
+
+def api_token(directory: Path | None = None) -> str | None:
+    """The saved local API token, or None when there is none yet."""
+    try:
+        token = ((directory or state_dir()) / API_TOKEN_FILE).read_text(
+            encoding="utf-8"
+        ).strip()
+    except OSError:
+        return None
+    return token or None
+
+
+def get_or_create_api_token(directory: Path | None = None) -> str:
+    """The local API token, creating and saving a random one on first use.
+
+    The token is the only thing that guards the local API (it binds to
+    127.0.0.1 only), so it is written 0600 like the pairing. The value is
+    never logged; the caller decides whether to show it to the user.
+    """
+    directory = directory or state_dir()
+    token = api_token(directory)
+    if token:
+        return token
+    token = secrets.token_urlsafe(32)
+    _make_dir(directory)
+    _write_private(directory / API_TOKEN_FILE, token + "\n")
+    return token
