@@ -14,7 +14,7 @@ import logging
 import sys
 from pathlib import Path
 
-from muse_windows_harness import __version__, chat, chat_interactive, state
+from muse_windows_harness import __version__, chat, chat_interactive, service, state
 
 log = logging.getLogger("muse_windows_harness.cli")
 
@@ -73,6 +73,24 @@ def cmd_chat(args) -> int:
         return 0 if interactive else 1
 
 
+def cmd_serve(args) -> int:
+    directory = Path(args.credentials_dir or state.state_dir())
+    try:
+        return asyncio.run(
+            service.serve(
+                yolo=args.yolo,
+                session_id=args.session,
+                credentials_dir=directory,
+            )
+        )
+    except chat.ChatError as exc:
+        _explain_chat_error(exc)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="muse-win-harness",
@@ -125,6 +143,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not wake a VM the edge cannot reach; fail instead",
     )
     chat_cmd.set_defaults(func=cmd_chat)
+
+    serve_cmd = sub.add_parser(
+        "serve",
+        help="run the resident harness: register commands with your Muse and answer invokes",
+    )
+    serve_cmd.add_argument(
+        "--yolo",
+        action="store_true",
+        help="allow destructive commands (file.write/edit/delete, shell.run); "
+        "without it they are refused",
+    )
+    serve_cmd.add_argument(
+        "--session",
+        default=None,
+        help="side chat id (reserved for a future follow mode)",
+    )
+    serve_cmd.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    serve_cmd.set_defaults(func=cmd_serve)
 
     return parser
 
