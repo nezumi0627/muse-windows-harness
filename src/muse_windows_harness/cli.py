@@ -15,8 +15,21 @@ import sys
 from pathlib import Path
 
 from muse_windows_harness import __version__, api, chat, chat_interactive, service, state
+from muse_windows_harness._vendor.voice_call import positive_seconds
 
 log = logging.getLogger("muse_windows_harness.cli")
+
+
+def _reconnect_attempts(value: str) -> int:
+    try:
+        attempts = int(value)
+    except ValueError:
+        attempts = -1
+    if attempts < 0:
+        raise argparse.ArgumentTypeError(
+            "must be 0 or more (0 means reconnect forever)"
+        )
+    return attempts
 
 
 def _explain_chat_error(exc: chat.ChatError) -> None:
@@ -81,6 +94,9 @@ def cmd_serve(args) -> int:
                 yolo=args.yolo,
                 session_id=args.session,
                 credentials_dir=directory,
+                reconnect_attempts=args.reconnect_attempts,
+                reconnect_delay=args.reconnect_delay,
+                reconnect_max_delay=args.reconnect_max_delay,
             )
         )
     except chat.ChatError as exc:
@@ -180,6 +196,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--credentials-dir",
         default=None,
         help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    serve_cmd.add_argument(
+        "--reconnect-attempts",
+        type=_reconnect_attempts,
+        default=service.DEFAULT_RECONNECT_ATTEMPTS,
+        help="reconnects after a drop before giving up (default: %(default)s, "
+        "0 means forever)",
+    )
+    serve_cmd.add_argument(
+        "--reconnect-delay",
+        type=positive_seconds,
+        default=service.DEFAULT_RECONNECT_DELAY_S,
+        help="seconds before the first reconnect; doubles up to "
+        "--reconnect-max-delay (default: %(default)s)",
+    )
+    serve_cmd.add_argument(
+        "--reconnect-max-delay",
+        type=positive_seconds,
+        default=service.DEFAULT_RECONNECT_MAX_DELAY_S,
+        help="longest wait between reconnects (default: %(default)s)",
     )
     serve_cmd.set_defaults(func=cmd_serve)
 

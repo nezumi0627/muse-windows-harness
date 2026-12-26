@@ -173,7 +173,7 @@ def test_status_reports_version_and_flags(running_api):
         "vm_connected": False,
         "serve_running": False,
         "yolo": False,
-        "version": "0.2.0",
+        "version": "0.3.0",
     }
 
 

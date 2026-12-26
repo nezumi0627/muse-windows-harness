@@ -55,6 +55,15 @@ class ChatError(Exception):
     """A chat failure, worded for the user (never carrying a token)."""
 
 
+class TerminalChatError(ChatError):
+    """A chat failure retrying cannot fix (pair again, or re-pair).
+
+    ``serve``'s reconnect loop treats this as terminal and stops, while a
+    plain ChatError (network down, VM asleep, rotation unanswered) is
+    retried with backoff.
+    """
+
+
 # -- pairing and tokens ---------------------------------------------------
 
 def load_pairing(directory: Path | None = None) -> dict:
@@ -62,7 +71,7 @@ def load_pairing(directory: Path | None = None) -> dict:
     directory = directory or state.state_dir()
     pairing_state, pairing = state.pairing_state(directory)
     if pairing_state == state.GONE:
-        raise ChatError(
+        raise TerminalChatError(
             "Not paired yet: no pairing is saved in "
             f"{directory}.\n"
             "  Pair this PC first with the muse-windows-pairing tool:\n"
@@ -71,13 +80,13 @@ def load_pairing(directory: Path | None = None) -> dict:
         )
     if pairing_state == state.INVALID:
         problem = state.pairing_problem(pairing)
-        raise ChatError(
+        raise TerminalChatError(
             f"The saved pairing is unusable ({problem or 'invalid record'}).\n"
             "  Pair again with the muse-windows-pairing tool:\n"
             "    muse-win-pair pair --force"
         )
     if pairing is None:
-        raise ChatError(
+        raise TerminalChatError(
             f"Could not read the saved pairing in {directory}.\n"
             "  Run `muse-win-pair doctor` in the muse-windows-pairing tool."
         )
@@ -155,7 +164,7 @@ def refresh_tokens(
         return rotated
     if status == 401:
         state.end_rotation(directory)
-        raise ChatError(
+        raise TerminalChatError(
             "The pairing was refused by the Muse API (the refresh token "
             "is dead).\n"
             "  Pair again with the muse-windows-pairing tool:\n"

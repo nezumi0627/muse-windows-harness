@@ -39,6 +39,23 @@ log = logging.getLogger(__name__)
 
 TRANSPORT_TIMEOUT_S = 20
 
+# Reconnect defaults for `serve` (see HarnessService.serve): reconnect
+# forever, waiting 1s after the first drop and doubling up to 60s.
+# Unlimited is the default because a resident service that exits on a
+# transient network or VM drop defeats its own purpose; the user stops
+# it with Ctrl-C (or POST /api/serve/stop), never by waiting for a drop.
+DEFAULT_RECONNECT_ATTEMPTS = 0  # 0 = keep trying forever
+DEFAULT_RECONNECT_DELAY_S = 1.0
+DEFAULT_RECONNECT_MAX_DELAY_S = 60.0
+
+
+def backoff_delay(attempt: int, initial: float, maximum: float) -> float:
+    """Delay before reconnect attempt number ``attempt`` (1-based).
+
+    Doubles from ``initial`` up to ``maximum``: 1, 2, 4, 8, 16, 32, 60, 60…
+    """
+    return min(initial * (2 ** (attempt - 1)), maximum)
+
 
 class YoloFlag:
     """The YOLO switch, shared so it can change while the service runs.
@@ -112,7 +129,16 @@ def build_session(
 
 
 class HarnessService:
-    """One resident service run: connect, register, answer invokes."""
+    """One resident service run: connect, register, answer invokes.
+
+    With the default reconnect settings, :meth:`serve` keeps the service
+    up across drops: a lost connection (or a failed connect) is retried
+    with exponential backoff, forever unless ``reconnect_attempts`` caps
+    it. Only a stop request (Ctrl-C / the ``stop`` event) and terminal
+    failures — the pairing is gone (``UNPAIRED``, or a
+    :class:`~muse_windows_harness.chat.TerminalChatError` such as "not
+    paired" or "refresh token dead") — end the loop without retrying.
+    """
 
     def __init__(
         self,
@@ -122,12 +148,18 @@ class HarnessService:
         activity_log: activity.ActivityLog | None = None,
         credentials_dir: Path | None = None,
         connect: Callable | None = None,
+        reconnect_attempts: int = DEFAULT_RECONNECT_ATTEMPTS,
+        reconnect_delay: float = DEFAULT_RECONNECT_DELAY_S,
+        reconnect_max_delay: float = DEFAULT_RECONNECT_MAX_DELAY_S,
     ) -> None:
         self.yolo = yolo
         self.yolo_flag = yolo_flag if yolo_flag is not None else YoloFlag(yolo)
         self.activity_log = activity_log
         self.credentials_dir = credentials_dir
         self.connect = connect
+        self.reconnect_attempts = reconnect_attempts
+        self.reconnect_delay = reconnect_delay
+        self.reconnect_max_delay = reconnect_max_delay
 
     @property
     def yolo_enabled(self) -> bool:
@@ -194,21 +226,61 @@ class HarnessService:
     async def serve(
         self, *, session_id: str | None = None, stop: asyncio.Event | None = None
     ) -> int:
-        """Connect and serve until Ctrl-C or ``stop``; 0 on a clean stop."""
+        """Connect and serve until Ctrl-C or ``stop``; 0 on a clean stop.
+
+        A dropped session (or a failed connect) reconnects with backoff
+        (see the class docstring); the pairing is re-read from disk on
+        every attempt, so a token rotation during the run is picked up.
+        Returns 1 when the reconnect budget runs out.
+        """
         _ = session_id  # reserved: a side chat the service also follows later
         directory = self.credentials_dir or state.state_dir()
-        pairing = chat.load_pairing(directory)
-        session = self._open_session(pairing)
         own_stop = stop if stop is not None else asyncio.Event()
-        try:
-            outcome = await self.serve_session(session, own_stop)
-        except KeyboardInterrupt:
-            own_stop.set()
-            return 0
-        if outcome is Outcome.STOPPED:
-            return 0
-        log.warning("harness session ended: %s", outcome.value)
-        return 1
+        reconnects = 0
+        while True:
+            pairing = chat.load_pairing(directory)
+            try:
+                session = self._open_session(pairing)
+                outcome = await self.serve_session(session, own_stop)
+            except KeyboardInterrupt:
+                own_stop.set()
+                return 0
+            except chat.TerminalChatError:
+                raise
+            except chat.ChatError as exc:
+                log.warning("harness connection failed: %s", exc)
+                outcome = None
+            if outcome is Outcome.STOPPED or own_stop.is_set():
+                return 0
+            if outcome is Outcome.UNPAIRED:
+                raise chat.ChatError(
+                    "The Muse removed this device (unpaired).\n"
+                    "  Pair again with the muse-windows-pairing tool:\n"
+                    "    muse-win-pair pair --force"
+                )
+            reconnects += 1
+            if self.reconnect_attempts and reconnects > self.reconnect_attempts:
+                log.error(
+                    "reconnect attempts exhausted (%d); stopping",
+                    self.reconnect_attempts,
+                )
+                return 1
+            delay = backoff_delay(
+                reconnects, self.reconnect_delay, self.reconnect_max_delay
+            )
+            log.warning(
+                "harness session ended (%s); reconnecting in %.1fs "
+                "(attempt %d%s)",
+                outcome.value if outcome is not None else "connect failed",
+                delay,
+                reconnects,
+                "" if not self.reconnect_attempts else f" of {self.reconnect_attempts}",
+            )
+            try:
+                await asyncio.wait_for(own_stop.wait(), timeout=delay)
+                return 0  # stopped while waiting to reconnect
+            except asyncio.TimeoutError:
+                continue
 
 
 async def serve(
@@ -220,13 +292,23 @@ async def serve(
     credentials_dir: Path | None = None,
     connect: Callable | None = None,
     stop: asyncio.Event | None = None,
+    reconnect_attempts: int = DEFAULT_RECONNECT_ATTEMPTS,
+    reconnect_delay: float = DEFAULT_RECONNECT_DELAY_S,
+    reconnect_max_delay: float = DEFAULT_RECONNECT_MAX_DELAY_S,
 ) -> int:
-    """Serve the harness commands until Ctrl-C; 0 on a clean stop."""
+    """Serve the harness commands until Ctrl-C; 0 on a clean stop.
+
+    Reconnects with backoff after a drop (unlimited by default); see
+    :class:`HarnessService`.
+    """
     service = HarnessService(
         yolo=yolo,
         yolo_flag=yolo_flag,
         activity_log=activity_log,
         credentials_dir=credentials_dir,
         connect=connect,
+        reconnect_attempts=reconnect_attempts,
+        reconnect_delay=reconnect_delay,
+        reconnect_max_delay=reconnect_max_delay,
     )
     return await service.serve(session_id=session_id, stop=stop)
