@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "muse-windows-harness"
+version = "0.1.0"
+description = "Windows resident harness for Muse: chat, voice/video calls, and PC control via the Muse Gadget SDK protocol"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "websockets>=15",
+    "cryptography>=42",
+]
+
+[project.scripts]
+muse-win-harness = "muse_windows_harness.cli:main"
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+muse_windows_harness = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
