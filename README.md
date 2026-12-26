@@ -5,9 +5,7 @@ Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、
 - `chat`: Muse とチャットする（対話式・1回送信）
 - `serve`: 常駐サービスとして起動し、Muse からの PC 操作コマンド（ファイル操作・シェル実行など）を受け付ける
 
-> **実機未検証です。** このリポジトリの chat 層は muse-windows-chat から引き継いだもので、ライブ通信の検証はそちらで済んでいますが、このハーネスとしての動作（特に `serve`）は Windows 実機での初回確認がまだです。PC での初回確認が必要です。
-
-> **開発中のスナップショットです。** 2026-12-27 01:45 JST 時点で `chat` は実装済みですが、`serve` コマンドはまだ実装されていません（並行で実装中）。下記の `serve` の説明は決まっている仕様です。実装が入るまでは `muse-win-harness serve` は使えません。
+> **実機未検証です。** このリポジトリの chat 層は muse-windows-chat から引き継いだもので、ライブ通信の検証はそちらで済んでいますが、このハーネスとしての動作（特に `serve`・`api`）は Windows 実機での初回確認がまだです。PC での初回確認が必要です。
 
 ## 関連リポジトリ・記事
 
@@ -104,6 +102,37 @@ muse-win-harness serve --yolo
 | `shell.run` | シェルコマンドを実行する | **拒否** |
 
 `--yolo` 起動時のみ、上のすべてが許可されます。
+
+### api: デスクトップアプリ向けローカル API
+
+デスクトップアプリ（GPUI 版）からこのハーネスを操作するための、小さな HTTP API です。標準ライブラリのみで実装しています（新規依存なし）。
+
+```bat
+muse-win-harness api
+```
+
+- `http://127.0.0.1:8765` のみに listen します（外部からは届きません）。ポートは `--port` で変えられます。
+- 全リクエストに `X-Harness-Token: <トークン>` ヘッダが必須です（欠如・不一致は 401）。
+- トークンは初回起動時に自動生成され、`%LOCALAPPDATA%\MuseGadgetPair\api-token.txt` に保存されます（0600 相当）。確認するには起動時に `--show-token` を付けるか、そのファイルを開いてください。**トークンを他人に渡さないでください。** トークンを変えたい場合は `api` を止めて `api-token.txt` を削除し、起動し直してください（新しいトークンが生成されます）。
+
+エンドポイント一覧:
+
+| メソッド | パス | 説明 |
+| --- | --- | --- |
+| GET | `/api/health` | `{"ok": true}` |
+| GET | `/api/status` | `{"paired", "vm_connected", "serve_running", "yolo", "version"}` |
+| POST | `/api/chat` | `{"message": "...", "session": "<任意>"}` → `{"message_id", "session_id"}`。送信のみで、返信は `GET /api/messages` で取得します |
+| GET | `/api/messages?session=<id>&since=<ISO時刻\|message_id>` | `{"messages": [{"id", "role": "user\|muse", "text", "ts"}]}` |
+| POST | `/api/serve/start` | `{"yolo": bool}`（任意）→ `{"serve_running": true, "yolo"}`。serve をスレッドで開始します |
+| POST | `/api/serve/stop` | → `{"serve_running": false}` |
+| POST | `/api/yolo` | `{"enabled": bool}` → `{"yolo"}`。serve 稼働中でも切替でき、次に invoke されるコマンドから反映されます |
+| GET | `/api/activity` | `{"entries": [{"ts", "command", "result", "ok"}]}`。Muse が invoke したコマンドと結果の一覧（メモリ内リングバッファ＋ `activity.jsonl` に永続化） |
+
+備考:
+
+- `serve` は `api` とは別プロセスではなく、`api` プロセス内のスレッドで動きます。`api` を止めると `serve` も止まります。
+- チャット履歴は `api` が送受信したものだけが残ります（`chat-history.jsonl` に永続化）。Muse アプリや `muse-win-harness chat` から送ったメッセージはここには出ません。また返信は `api` 起動中に届いたものだけが記録されます。
+- `vm_connected` は「接続が開いているか」だけを示し、VM が今応答するかの保証ではありません。
 
 ## YOLO 警告（必ず読んでください）
 
