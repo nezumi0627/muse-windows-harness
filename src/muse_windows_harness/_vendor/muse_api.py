@@ -177,7 +177,7 @@ def user_agent() -> str:
         pass
     details.append(f"{platform.system()} {platform.machine()}".strip())
     return (
-        f"muse-windows-chat/{__version__} ({'; '.join(d for d in details if d)}) "
+        f"muse-windows-harness/{__version__} ({'; '.join(d for d in details if d)}) "
         f"Python/{platform.python_version()}"
     )
 
