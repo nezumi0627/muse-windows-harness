@@ -5,4 +5,4 @@ This tool has no pairing of its own: it reads the credentials
 speaks the Muse Gadget SDK protocol to your own Muse's VM.
 """
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
