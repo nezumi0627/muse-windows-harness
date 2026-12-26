@@ -14,10 +14,28 @@ import logging
 import sys
 from pathlib import Path
 
-from muse_windows_harness import __version__, api, chat, chat_interactive, service, state
+from muse_windows_harness import (
+    __version__,
+    api,
+    call,
+    chat,
+    chat_interactive,
+    service,
+    state,
+)
 from muse_windows_harness._vendor.voice_call import positive_seconds
 
 log = logging.getLogger("muse_windows_harness.cli")
+
+
+def _mic_threshold(value: str) -> int:
+    try:
+        threshold = int(value)
+    except ValueError:
+        threshold = -1
+    if not 0 <= threshold <= 32767:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 32767")
+    return threshold
 
 
 def _reconnect_attempts(value: str) -> int:
@@ -105,6 +123,50 @@ def cmd_serve(args) -> int:
     except KeyboardInterrupt:
         print("\nStopped.")
         return 0
+
+
+def cmd_call(args) -> int:
+    if args.video_out or args.video_player:
+        if not args.video:
+            print("error: --video-out/--video-player need --video", file=sys.stderr)
+            return 2
+    if args.mic_stats and args.video:
+        print("error: --mic-stats is only available for voice-only calls", file=sys.stderr)
+        return 2
+    live = args.live if args.live is not None else not (args.in_wav or args.out_wav)
+    if live and (args.in_wav or args.out_wav):
+        print("error: choose --live or both --in-wav and --out-wav", file=sys.stderr)
+        return 2
+    if not live and not (args.in_wav and args.out_wav):
+        print("error: WAV mode requires --in-wav and --out-wav", file=sys.stderr)
+        return 2
+    directory = Path(args.credentials_dir or state.state_dir())
+    try:
+        return asyncio.run(
+            call.run_call(
+                video=args.video,
+                live=live,
+                in_wav=args.in_wav,
+                out_wav=args.out_wav,
+                full_duplex=args.full_duplex,
+                mic_threshold=args.mic_threshold,
+                mic_stats=args.mic_stats,
+                idle_timeout=args.idle_timeout,
+                overall_timeout=args.overall_timeout,
+                session_id=args.session,
+                directory=directory,
+                vm_id=args.vm,
+                wake=not args.no_wake,
+                video_out=args.video_out,
+                video_player=args.video_player,
+            )
+        )
+    except chat.ChatError as exc:
+        _explain_chat_error(exc)
+        return 1
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("\nCall stopped.")
+        return 130
 
 
 def cmd_api(args) -> int:
@@ -218,6 +280,103 @@ def build_parser() -> argparse.ArgumentParser:
         help="longest wait between reconnects (default: %(default)s)",
     )
     serve_cmd.set_defaults(func=cmd_serve)
+
+    call_cmd = sub.add_parser(
+        "call",
+        help="start a realtime voice call with your Muse (--video for video)",
+    )
+    kind = call_cmd.add_mutually_exclusive_group()
+    kind.add_argument(
+        "--voice",
+        action="store_true",
+        help="voice-only call (the default when neither --voice nor --video is given)",
+    )
+    kind.add_argument(
+        "--video",
+        action="store_true",
+        help="video call: Muse's video goes to --video-player or --video-out, "
+        "or is received without being shown",
+    )
+    call_cmd.add_argument(
+        "--live",
+        action="store_true",
+        default=None,
+        help="use the microphone and speaker (the default without --in-wav/--out-wav)",
+    )
+    call_cmd.add_argument(
+        "--in-wav",
+        default=None,
+        help="PCM16LE mono 24 kHz input WAV (with --out-wav, instead of --live)",
+    )
+    call_cmd.add_argument(
+        "--out-wav",
+        default=None,
+        help="write played reply audio to this WAV (with --in-wav, instead of --live)",
+    )
+    call_cmd.add_argument(
+        "--full-duplex",
+        action="store_true",
+        help="disable speaker mic gating; use headphones",
+    )
+    call_cmd.add_argument(
+        "--mic-threshold",
+        type=_mic_threshold,
+        default=0,
+        help="optional RMS mic gate, 0 disables it (range 0-32767)",
+    )
+    call_cmd.add_argument(
+        "--mic-stats",
+        action="store_true",
+        help="report how much input --mic-threshold muted (voice-only calls)",
+    )
+    call_cmd.add_argument(
+        "--idle-timeout",
+        type=positive_seconds,
+        default=45,
+        help="hang up after this many inactive seconds (default: %(default)s)",
+    )
+    call_cmd.add_argument(
+        "--overall-timeout",
+        type=positive_seconds,
+        default=300,
+        help="maximum call seconds (default: %(default)s)",
+    )
+    call_cmd.add_argument(
+        "--session",
+        default=None,
+        help="side chat id to call in (a new id starts one) instead of the main chat",
+    )
+    call_cmd.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    call_cmd.add_argument(
+        "--vm",
+        default=None,
+        help="VM id to connect to (default: the pairing's preferred VM, else the default VM)",
+    )
+    call_cmd.add_argument(
+        "--no-wake",
+        action="store_true",
+        help="do not wake a VM the edge cannot reach; fail instead",
+    )
+    call_cmd.add_argument(
+        "--video-out",
+        metavar="FILE",
+        default=None,
+        help="with --video: write Muse's video as H.264 to FILE (- for standard output)",
+    )
+    call_cmd.add_argument(
+        "--video-player",
+        nargs="?",
+        const="auto",
+        metavar="PLAYER",
+        default=None,
+        help="with --video: show Muse's video: auto (the default), mpv, ffplay, "
+        "or a command that reads raw H.264 on standard input",
+    )
+    call_cmd.set_defaults(func=cmd_call)
 
     api_cmd = sub.add_parser(
         "api",
