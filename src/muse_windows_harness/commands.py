@@ -10,9 +10,9 @@ it): with ``yolo=False`` (the default) only the read-only commands run —
 ``file.read``, ``file.search`` and ``dir.list``. The destructive ones —
 ``file.write``, ``file.edit``, ``file.delete`` and ``shell.run`` — are
 refused with ``{"ok": False, "error": "...requires --yolo..."}``. With
-``yolo=True`` everything runs. The gate is per call, not per process: a
-service started without ``--yolo`` stays in confirm mode for its whole
-life.
+``yolo=True`` everything runs. The gate is per call, not per process: the
+service reads a shared flag at each invoke, so the local API can flip
+the mode while the service runs and the flip applies to the next invoke.
 
 File reads/writes go through the vendored ``fileops`` (atomic publish,
 absolute-path and symlink checks); ``file.edit``, ``file.search`` and

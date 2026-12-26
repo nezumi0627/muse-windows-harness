@@ -12,8 +12,10 @@ run-as account, no local Unix socket, no wake scheduler — waking is
 
 Entry point: :func:`serve` (also ``muse-win-harness serve``). It runs
 until Ctrl-C (or the caller's ``stop`` event), then returns 0. Without
-``--yolo`` the service runs in confirm mode: destructive commands are
-refused by the YOLO gate in ``commands.run_command`` for its whole life.
+``--yolo`` the service starts in confirm mode: destructive commands are
+refused by the YOLO gate in ``commands.run_command``. The gate reads a
+shared :class:`YoloFlag`, so the local API (``POST /api/yolo``) can flip
+the mode while the service runs; the flip applies to the next invoke.
 """
 
 from __future__ import annotations
@@ -21,10 +23,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import platform
+import threading
 from pathlib import Path
 from typing import Callable
 
-from muse_windows_harness import __version__, chat, commands, state
+from muse_windows_harness import __version__, activity, chat, commands, state
 from muse_windows_harness._vendor import server_hosts
 from muse_windows_harness._vendor.link_client import (
     DeviceDescription,
@@ -35,6 +38,29 @@ from muse_windows_harness._vendor.link_client import (
 log = logging.getLogger(__name__)
 
 TRANSPORT_TIMEOUT_S = 20
+
+
+class YoloFlag:
+    """The YOLO switch, shared so it can change while the service runs.
+
+    ``build_session`` reads it at each invoke, so a toggle from the local
+    API (``POST /api/yolo``) takes effect on the next command Muse sends,
+    without restarting the service. The flag is the only mutable part of
+    the gate; ``commands.run_command`` itself still takes a plain bool.
+    """
+
+    def __init__(self, enabled: bool = False) -> None:
+        self._enabled = bool(enabled)
+        self._lock = threading.Lock()
+
+    def set(self, enabled: bool) -> None:
+        with self._lock:
+            self._enabled = bool(enabled)
+
+    @property
+    def enabled(self) -> bool:
+        with self._lock:
+            return self._enabled
 
 
 def describe_device(node_id: str) -> DeviceDescription:
@@ -52,9 +78,16 @@ def build_session(
     vm: dict,
     *,
     yolo: bool = False,
+    yolo_flag: YoloFlag | None = None,
+    activity_log: activity.ActivityLog | None = None,
     connect: Callable | None = None,
 ) -> LinkSession:
-    """A LinkSession that answers invokes with the harness commands."""
+    """A LinkSession that answers invokes with the harness commands.
+
+    ``yolo_flag``, when given, is read at each invoke (so a toggle applies
+    to the next command); otherwise the fixed ``yolo`` value gates every
+    invoke. ``activity_log`` records each invoke and its outcome.
+    """
     from muse_windows_harness._vendor import muse_api
 
     session_id = muse_api.vm_session_id(vm)
@@ -62,7 +95,11 @@ def build_session(
         raise chat.ChatError("The VM chosen has no id a session can name.")
 
     def run(name: str, params: dict, timeout_ms: int | None) -> dict:
-        return commands.run_command(name, params, yolo=yolo)
+        current_yolo = yolo_flag.enabled if yolo_flag is not None else yolo
+        result = commands.run_command(name, params, yolo=current_yolo)
+        if activity_log is not None:
+            activity_log.record(name, result)
+        return result
 
     return LinkSession(
         noise_host=server_hosts.noise_host(pairing.get("noise_host")),
@@ -81,12 +118,20 @@ class HarnessService:
         self,
         *,
         yolo: bool = False,
+        yolo_flag: YoloFlag | None = None,
+        activity_log: activity.ActivityLog | None = None,
         credentials_dir: Path | None = None,
         connect: Callable | None = None,
     ) -> None:
         self.yolo = yolo
+        self.yolo_flag = yolo_flag if yolo_flag is not None else YoloFlag(yolo)
+        self.activity_log = activity_log
         self.credentials_dir = credentials_dir
         self.connect = connect
+
+    @property
+    def yolo_enabled(self) -> bool:
+        return self.yolo_flag.enabled
 
     def _open_session(self, pairing: dict) -> LinkSession:
         """Refresh tokens, pick the VM, and build the session."""
@@ -118,7 +163,14 @@ class HarnessService:
         vm = chat.select_vm(vms, pairing.get("preferred_vm_id"))
         if vm is None:
             raise chat.ChatError("Muse returned no VMs for this device.")
-        return build_session(pairing, vm, yolo=self.yolo, connect=self.connect)
+        return build_session(
+            pairing,
+            vm,
+            yolo=self.yolo,
+            yolo_flag=self.yolo_flag,
+            activity_log=self.activity_log,
+            connect=self.connect,
+        )
 
     async def serve_session(self, session: LinkSession, stop: asyncio.Event) -> Outcome:
         """Run one session until ``stop`` is set; returns its outcome."""
@@ -134,7 +186,8 @@ class HarnessService:
                 "  Try again in a bit; the VM may still be waking up."
             ) from exc
         log.info(
-            "harness serving (%s)", "yolo mode" if self.yolo else "confirm mode"
+            "harness serving (%s)",
+            "yolo mode" if self.yolo_flag.enabled else "confirm mode",
         )
         return await task
 
@@ -161,6 +214,8 @@ class HarnessService:
 async def serve(
     *,
     yolo: bool = False,
+    yolo_flag: YoloFlag | None = None,
+    activity_log: activity.ActivityLog | None = None,
     session_id: str | None = None,
     credentials_dir: Path | None = None,
     connect: Callable | None = None,
@@ -168,6 +223,10 @@ async def serve(
 ) -> int:
     """Serve the harness commands until Ctrl-C; 0 on a clean stop."""
     service = HarnessService(
-        yolo=yolo, credentials_dir=credentials_dir, connect=connect
+        yolo=yolo,
+        yolo_flag=yolo_flag,
+        activity_log=activity_log,
+        credentials_dir=credentials_dir,
+        connect=connect,
     )
     return await service.serve(session_id=session_id, stop=stop)
