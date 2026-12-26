@@ -53,18 +53,101 @@ REST か Noise かを断定できない。Watch 側の並びからは Noise が�
 
 ### 検証方法（Windows 実機・新規認証は不要）
 
-vendored の `LinkSession.request()`（`link_client.py:535`）は任意の
-Noise パスを叩ける汎用口で、`service="daemon"` が既定値。同じファイルの
-`_read_muse_name()` が `request("GET", "/api/gadget/me", service="gadget")`
-を呼ぶ前例がある。試す順序：
+新規認証は不要。ペアリング済みの PC で、ハーネスをインストールした状態
+（`setup.bat` 済み、または `py -m pip install .` 済み）で実行する。
+ライブリクエストはこの手順自体が送るものだけ（下記のプローブ 4 件）で、
+それ以外にアプリや Muse への送信はしない。
 
-1. `GET /api/session/list`（daemon）
-2. ダメなら `POST /api/session/list`（body `{}`）
-3. ダメなら `GET /api/session/list/{既知の session_id}`
+**手順 1 — プローブスクリプトを保存する。** 下記を `probe_session_list.py`
+として保存する（場所はどこでもよい。ハーネスのリポジトリ直下でよい）。
+`ChatConnection.open(..., register_device=False)` で開くため、`serve` の
+デバイス登録を奪わず、`serve` 稼働中でも実行できる。
+
+```python
+"""Chat-list probe (RESEARCH.md §1.1). Read-only: sends no chat messages.
+
+Usage:
+    py probe_session_list.py [<known session_id>]
+
+Prints one line per probe plus the reply body (first 2000 chars).
+A 404 / non-2xx status is a normal result, not a crash: it just means
+that path is not the list endpoint.
+"""
+
+import asyncio
+import json
+import sys
+
+from muse_windows_harness import chat
+from muse_windows_harness._vendor.noise import Header
+
+
+async def main() -> int:
+    known = sys.argv[1] if len(sys.argv) > 1 else None
+    pairing = chat.load_pairing()  # reads %LOCALAPPDATA%\MuseGadgetPair\pairing.json
+    probes = [
+        # (method, path, body)
+        ("GET", "/api/session/list", b""),
+        ("POST", "/api/session/list", b"{}"),
+        ("GET", "/chat/history?limit=20", b""),
+    ]
+    if known:
+        probes.insert(
+            2, ("GET", f"/api/session/list/{known}", b"")
+        )
+    async with await chat.ChatConnection.open(
+        pairing, register_device=False
+    ) as conn:
+        for method, path, body in probes:
+            # Same headers _post_chat / _read_muse_name use (x-request-id,
+            # x-app-id, plus Content-Type for a JSON body).
+            headers = conn.session._http_headers(
+                [Header("Content-Type", "application/json")] if body else []
+            )
+            try:
+                reply = await conn.session.request(
+                    method, path, body, headers=headers
+                )
+            except Exception as exc:  # noqa: BLE001 — probe: report and continue
+                print(f"{method} {path} -> ERROR {type(exc).__name__}: {exc}")
+                continue
+            print(f"{method} {path} -> status={reply.get('status')} ok={reply.get('ok')}")
+            print(json.dumps(reply.get("response"), ensure_ascii=False, indent=2)[:2000])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))
+```
+
+**手順 2 — 実行する。** 既知の session_id（例: アプリのチャット UUID）が
+あれば第 1 引数に渡す。無ければ引数なしでよい（その場合は手順 3 は飛ばす）。
+
+```bat
+py probe_session_list.py 281e1da5-fbe2-4c05-b1ff-680cec329372
+```
+
+**試す順序と判定（スクリプト内の probes の並びと同じ）:**
+
+1. `GET /api/session/list`（daemon、既定の service）— 200 かつ
+   `response` にセッションの配列（`id` / `session_id` / `title` らしい
+   項目を含むもの）が返れば**当たり**。その形をそのまま記録すること。
+2. ダメなら（404 や非 2xx、空の応答）`POST /api/session/list`（body `{}`）—
+   同じく 200 かつ配列が返れば当たり。
+3. ダメなら `GET /api/session/list/{既知の session_id}`— 200 かつ
+   そのセッション 1 件分の情報が返れば、少なくとも単体取得の形は判明。
+   一覧の形は別途考える（この 1 件の `response` のキー構成が手がかり）。
 4. 並行して `GET /chat/history?limit=20`（daemon）— 通知拡張が
    `/chat/history?limit=20&voice_call_cards=true` で VM から履歴を引いて
    おり（`HatchNotificationServiceExtension.txt:2151`）、履歴 API の形を
-   確認できる。ただしこれは一覧ではなく 1 チャットの履歴とみられる。
+   確認できる。ただしこれは一覧ではなく 1 チャットの履歴とみられる
+   （どのチャットの履歴かは、この呼び出しの文脈＝メインのものと推定）。
+
+**結果の記録方法:** 各プローブの `status`・`ok`・`response` の先頭
+（キー名だけでもよい）をそのまま RESEARCH.md のこの節へ追記すること。
+200 が返った場合は `response` の全体像（配列か・各要素のキー名か）も
+記録すること。404 の場合は「そのパスは存在しない」とだけ記録し、
+次へ進むこと。
 
 REST 候補（`https://muse.ai/api/session/list`、系統 A のユーザーセッション
 認証）は、Noise が不発だった場合の次点。系統 A のトークン取得自体が

@@ -1,6 +1,6 @@
 # muse-windows-harness
 
-Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、Muse から自分の Windows PC を操作させたりするためのツールです。
+Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、Muse から自分の Windows PC を操作させたりするためのツールです。バージョン 0.4.0。
 
 - `chat`: Muse とチャットする（対話式・1回送信）
 - `call`: Muse と音声通話・ビデオ通話をする
@@ -25,7 +25,23 @@ Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、
 
 ## インストール
 
-### pip でインストール
+### setup.bat でまとめてセットアップする（推奨）
+
+リポジトリを clone して、ルートで `setup.bat` を実行します。ハーネスのインストール、デスクトップアプリの clone＋ビルド、API の起動と health 確認までを 1 コマンドで行います。
+
+```bat
+git clone https://github.com/nezumi0627/muse-windows-harness.git
+cd muse-windows-harness
+setup.bat
+```
+
+- Python 3.11 以上（`py` ランチャー）が無い場合は、どこで止まったか分かるエラーを出して終了します。
+- Rust（cargo）が無い場合はデスクトップアプリのビルドだけスキップして警告を出し、API の確認まで続けます。後から Rust を入れて `setup.bat` をもう一度実行してください。
+- ペアリングがまだの場合は警告だけ出して続行します（chat / serve / call を使うには先に `muse-windows-pairing` でペアリングが必要です）。
+- API は別ウィンドウで起動したままになります。デスクトップアプリは `..\muse-windows-harness-desktop\target\release\muse-windows-harness-desktop.exe` です。
+- 失敗したときは `[ERROR]` / `[WARN]` の行に、どこで止まったかと次に何をすればいいかが書いてあります。
+
+### pip でインストール（手動・代替手順）
 
 ```bat
 py -m pip install git+https://github.com/nezumi0627/muse-windows-harness.git
@@ -40,6 +56,8 @@ build.bat
 ```
 
 これで `dist\muse-win-harness.exe` ができます。以降は `muse-win-harness` の代わりに `dist\muse-win-harness.exe` を使います。
+
+exe には `api` コマンドも含まれています（エントリポイントは `__main__.py` → `cli.main()` で、`api` は同じ CLI のサブコマンドです。spec の読み取りで確認済み）。そのため exe から `dist\muse-win-harness.exe api` でローカル API を起動でき、デスクトップアプリも exe を `muse-win-harness` の代わりに使えます。ただしデスクトップアプリが API を自動起動するときは `muse-win-harness` を PATH から探すため、exe を使う場合は API を手動で起動しておくか、exe のあるフォルダを PATH に入れてください。
 
 ## 使い方
 
