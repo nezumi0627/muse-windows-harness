@@ -14,7 +14,7 @@ import logging
 import sys
 from pathlib import Path
 
-from muse_windows_harness import __version__, chat, chat_interactive, service, state
+from muse_windows_harness import __version__, api, chat, chat_interactive, service, state
 
 log = logging.getLogger("muse_windows_harness.cli")
 
@@ -91,6 +91,23 @@ def cmd_serve(args) -> int:
         return 0
 
 
+def cmd_api(args) -> int:
+    directory = Path(args.credentials_dir or state.state_dir())
+    harness_api = api.HarnessApi(directory=directory)
+    token_path = directory / state.API_TOKEN_FILE
+    print(f"Local API on http://127.0.0.1:{args.port} (localhost only)", flush=True)
+    print(f"Token file: {token_path}", flush=True)
+    if args.show_token:
+        print(f"Token: {harness_api.token}", flush=True)
+    else:
+        print("Send the token from that file as the X-Harness-Token header.", flush=True)
+    try:
+        harness_api.run(port=args.port)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="muse-win-harness",
@@ -165,6 +182,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
     )
     serve_cmd.set_defaults(func=cmd_serve)
+
+    api_cmd = sub.add_parser(
+        "api",
+        help="run the local HTTP API for the desktop app (localhost only, token auth)",
+    )
+    api_cmd.add_argument(
+        "--port",
+        type=int,
+        default=api.DEFAULT_PORT,
+        help="port to listen on (default: %(default)s; always 127.0.0.1)",
+    )
+    api_cmd.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    api_cmd.add_argument(
+        "--show-token",
+        action="store_true",
+        help="print the API token once at startup (it also lives in api-token.txt)",
+    )
+    api_cmd.set_defaults(func=cmd_api)
 
     return parser
 

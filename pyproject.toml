@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "muse-windows-harness"
-version = "0.1.0"
+version = "0.2.0"
 description = "Windows resident harness for Muse: chat, voice/video calls, and PC control via the Muse Gadget SDK protocol"
 requires-python = ">=3.11"
 license = { text = "MIT" }
