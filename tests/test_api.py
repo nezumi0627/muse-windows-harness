@@ -17,7 +17,7 @@ import time
 import pytest
 
 from test_chat_flow import ANSWER, close, connected_session
-from muse_windows_harness import activity, api, chat, history, service, state
+from muse_windows_harness import __version__, activity, api, chat, history, service, state
 
 PAIRING = {
     "access_token": "AT",
@@ -173,7 +173,7 @@ def test_status_reports_version_and_flags(running_api):
         "vm_connected": False,
         "serve_running": False,
         "yolo": False,
-        "version": "0.3.0",
+        "version": __version__,
     }
 
 
