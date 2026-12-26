@@ -22,6 +22,7 @@ from muse_windows_harness import (
     chat_interactive,
     service,
     state,
+    wakeword,
 )
 from muse_windows_harness._vendor.voice_call import positive_seconds
 
@@ -166,6 +167,45 @@ def cmd_call(args) -> int:
         return 1
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nCall stopped.")
+        return 130
+
+
+def cmd_wakeword(args) -> int:
+    if args.check:
+        return wakeword.check_detector(
+            model_path=args.model, sensitivity=args.sensitivity
+        )
+    live = args.live if args.live is not None else not (args.in_wav or args.out_wav)
+    if live and (args.in_wav or args.out_wav):
+        print("error: choose --live or both --in-wav and --out-wav", file=sys.stderr)
+        return 2
+    if not live and not (args.in_wav and args.out_wav):
+        print("error: WAV mode requires --in-wav and --out-wav", file=sys.stderr)
+        return 2
+    directory = Path(args.credentials_dir or state.state_dir())
+    try:
+        return asyncio.run(
+            wakeword.run_wakeword(
+                live=live,
+                in_wav=args.in_wav,
+                out_wav=args.out_wav,
+                model_path=args.model,
+                sensitivity=args.sensitivity,
+                wake_timeout=args.timeout,
+                once=args.once,
+                session_id=args.session,
+                directory=directory,
+                vm_id=args.vm,
+                wake=not args.no_wake,
+                idle_timeout=args.idle_timeout,
+                overall_timeout=args.overall_timeout,
+            )
+        )
+    except chat.ChatError as exc:
+        _explain_chat_error(exc)
+        return 1
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("\nStopped listening.")
         return 130
 
 
@@ -377,6 +417,88 @@ def build_parser() -> argparse.ArgumentParser:
         "or a command that reads raw H.264 on standard input",
     )
     call_cmd.set_defaults(func=cmd_call)
+
+    wakeword_cmd = sub.add_parser(
+        "wakeword",
+        help="listen locally for Hey Muse and start a voice call on detection",
+    )
+    wakeword_cmd.add_argument(
+        "--check",
+        action="store_true",
+        help="only check that the native Hey Muse detector loads (no microphone)",
+    )
+    wakeword_cmd.add_argument(
+        "--live",
+        action="store_true",
+        default=None,
+        help="use the microphone (the default without --in-wav/--out-wav)",
+    )
+    wakeword_cmd.add_argument(
+        "--in-wav",
+        default=None,
+        help="PCM16LE mono 24 kHz input WAV (with --out-wav, instead of --live)",
+    )
+    wakeword_cmd.add_argument(
+        "--out-wav",
+        default=None,
+        help="write played reply audio to this WAV (with --in-wav, instead of --live)",
+    )
+    wakeword_cmd.add_argument(
+        "--model",
+        default=None,
+        help="wake-word model file (default: the detector's embedded model)",
+    )
+    wakeword_cmd.add_argument(
+        "--sensitivity",
+        choices=["low", "default", "high"],
+        default="default",
+        help="detection sensitivity (default: %(default)s)",
+    )
+    wakeword_cmd.add_argument(
+        "--timeout",
+        type=positive_seconds,
+        default=None,
+        help="stop listening after this many seconds without a wake word",
+    )
+    wakeword_cmd.add_argument(
+        "--once",
+        action="store_true",
+        help="in live mode, stop after the first call instead of listening again",
+    )
+    wakeword_cmd.add_argument(
+        "--idle-timeout",
+        type=positive_seconds,
+        default=45,
+        help="hang up the started call after this many inactive seconds "
+        "(default: %(default)s)",
+    )
+    wakeword_cmd.add_argument(
+        "--overall-timeout",
+        type=positive_seconds,
+        default=300,
+        help="maximum seconds for the started call (default: %(default)s)",
+    )
+    wakeword_cmd.add_argument(
+        "--session",
+        default=None,
+        help="side chat id to call in (a new id starts one) instead of the main chat",
+    )
+    wakeword_cmd.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    wakeword_cmd.add_argument(
+        "--vm",
+        default=None,
+        help="VM id to connect to (default: the pairing's preferred VM, else the default VM)",
+    )
+    wakeword_cmd.add_argument(
+        "--no-wake",
+        action="store_true",
+        help="do not wake a VM the edge cannot reach; fail instead",
+    )
+    wakeword_cmd.set_defaults(func=cmd_wakeword)
 
     api_cmd = sub.add_parser(
         "api",

@@ -147,6 +147,27 @@ def _stdin_lines(queue: asyncio.Queue, loop: asyncio.AbstractEventLoop) -> None:
         loop.call_soon_threadsafe(queue.put_nowait, line)
 
 
+def live_stdin_lines() -> AsyncIterator[str]:
+    """One stdin line iterator, shared across calls in a listening loop.
+
+    A wake-word loop starts a new call after each detection; sharing one
+    iterator (and its single reader thread) keeps /quit working past the
+    first call instead of stranding lines in an orphaned thread's queue.
+    """
+    queue: asyncio.Queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    threading.Thread(target=_stdin_lines, args=(queue, loop), daemon=True).start()
+
+    async def stdin_iter() -> AsyncIterator[str]:
+        while True:
+            line = await queue.get()
+            if line is None:
+                return
+            yield line
+
+    return stdin_iter()
+
+
 async def _watch_stdin(lines: AsyncIterator[str], task: asyncio.Task) -> None:
     """/quit, /exit or EOF on stdin ends the call."""
     async for raw in lines:
@@ -190,6 +211,16 @@ async def run_call(
     input_lines: AsyncIterator[str] | None = None,
     connect=None,
     report=None,
+    # Wake-word admission (``wakeword`` command): the call reads from this
+    # source instead of the audio device's frames, and the audio object is
+    # owned by the caller (``run_call`` neither creates nor closes it).
+    # ``speech_timeout``/``speech_after_bytes`` are the false-wake guard:
+    # a voice call that hears no speech within ``speech_timeout`` seconds
+    # after the wake word's pre-roll ends as "no_speech".
+    audio=None,
+    source=None,
+    speech_timeout: float | None = None,
+    speech_after_bytes: int = 0,
 ) -> int:
     """Run one call; 0 when it ended, 1 when it failed, 130 when stopped.
 
@@ -201,7 +232,7 @@ async def run_call(
     report = report if report is not None else (
         sys.stderr if video_out == "-" else sys.stdout
     )
-    audio = None
+    own_audio = audio is None
     video_output = None
     pairing = chat.load_pairing(directory)
     if video:
@@ -222,9 +253,11 @@ async def run_call(
         return 2
     try:
         if live:
-            audio = LiveAudio()
+            if audio is None:
+                audio = LiveAudio()
         else:
-            audio = WavAudio(in_wav, out_wav)
+            if audio is None:
+                audio = WavAudio(in_wav, out_wav)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Audio failed: {exc}", file=sys.stderr)
         return 2
@@ -249,33 +282,23 @@ async def run_call(
                     conn.session,
                     on_event=_TranscriptPrinter(report),
                     collect_mic_stats=mic_stats,
+                    speech_timeout=speech_timeout,
+                    speech_after_bytes=speech_after_bytes,
                     **options,
                 )
             eof = asyncio.Event()
+            raw_source = source if source is not None else audio.frames()
             if live:
-                source = audio.frames()
+                call_source = raw_source
             else:
-                source = _watching_source(audio.frames(), eof)
+                call_source = _watching_source(raw_source, eof)
             call_task = asyncio.create_task(
-                call.run(source, audio, realtime_input=live)
+                call.run(call_source, audio, realtime_input=live)
             )
             watchers: list[asyncio.Task] = []
             if live:
                 if input_lines is None:
-                    queue: asyncio.Queue = asyncio.Queue()
-                    loop = asyncio.get_running_loop()
-                    threading.Thread(
-                        target=_stdin_lines, args=(queue, loop), daemon=True
-                    ).start()
-
-                    async def stdin_iter() -> AsyncIterator[str]:
-                        while True:
-                            line = await queue.get()
-                            if line is None:
-                                return
-                            yield line
-
-                    input_lines = stdin_iter()
+                    input_lines = live_stdin_lines()
                 watchers.append(
                     asyncio.create_task(_watch_stdin(input_lines, call_task))
                 )
@@ -349,7 +372,10 @@ async def run_call(
         print(f"{kind} call failed ({type(exc).__name__}).", file=sys.stderr)
         return 1
     finally:
-        for closable in (audio, video_output):
+        closables = [video_output]
+        if own_audio:
+            closables.append(audio)
+        for closable in closables:
             if closable is not None:
                 try:
                     closable.close()
