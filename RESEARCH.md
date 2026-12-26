@@ -24,6 +24,59 @@
 コードには存在しない。チャット一覧が要るなら、次節以降の別経路（アプリの
 HTTP API と推定されるもの）を調べる必要がある。
 
+## 1.1 追記（2026-12-27 再調査）：`api/session/list` が最有力候補
+
+**結論: チャット一覧の最有力候補は `api/session/list`。ガジェット経路には
+なかったが、IPA 文字列にはセッション管理 API 群として存在する。**
+
+裏付け（2026-12-27 に `HatchApp.txt` ほか全 strings ファイルを grep）：
+
+- `HatchApp.txt:157742-157758` に `api/session/list`・
+  `api/session/list/{session_id}`・`api/session/rename`・
+  `api/session/has-unread-threads`・`api/session/archive`・
+  `api/session/unarchive`・`api/session/delete`・`api/session/pin`・
+  `api/session/unpin` が並ぶ。セッション（＝チャット）の一覧・管理 API 群。
+- `HatchWatchAppBundle.txt:31563` に `/api/session/list` が
+  `/api/chat/{session_id}/seen`・`/api/chat/themes`・`/reactions/toggle`・
+  `/approvals/batch-decide` といった Noise RPC パス群の中に並ぶ。
+  Watch は Noise ゲートウェイ経由で VM と話すため、**Noise デーモン RPC
+  である可能性が高い**。
+- アプリ側に `HCHGatewaySessionsUpdatedPayload`・
+  `HCHGatewaySessionsEvent`・`HCHGatewayCachedVMSessions` があり、
+  セッション一覧をゲートウェイ経由で保持・更新する仕組みがある。
+  イベント名 `sessions.updated`（`HatchApp.txt:157798`）も存在。
+
+ただしホスト・メソッド・ボディ・レスポンス形式は**未確認**。
+`HatchApp.txt` のテンプレート表は `api/*` 形（muse.ai REST と推定される
+もの）と `/api/*` 形（Noise RPC）が混在しており、文字列だけでは
+REST か Noise かを断定できない。Watch 側の並びからは Noise が有力。
+
+### 検証方法（Windows 実機・新規認証は不要）
+
+vendored の `LinkSession.request()`（`link_client.py:535`）は任意の
+Noise パスを叩ける汎用口で、`service="daemon"` が既定値。同じファイルの
+`_read_muse_name()` が `request("GET", "/api/gadget/me", service="gadget")`
+を呼ぶ前例がある。試す順序：
+
+1. `GET /api/session/list`（daemon）
+2. ダメなら `POST /api/session/list`（body `{}`）
+3. ダメなら `GET /api/session/list/{既知の session_id}`
+4. 並行して `GET /chat/history?limit=20`（daemon）— 通知拡張が
+   `/chat/history?limit=20&voice_call_cards=true` で VM から履歴を引いて
+   おり（`HatchNotificationServiceExtension.txt:2151`）、履歴 API の形を
+   確認できる。ただしこれは一覧ではなく 1 チャットの履歴とみられる。
+
+REST 候補（`https://muse.ai/api/session/list`、系統 A のユーザーセッション
+認証）は、Noise が不発だった場合の次点。系統 A のトークン取得自体が
+未解決（`~/workspace/muse-ipa-analysis/auth.md` §5 参照）のため、
+検証コストは高い。
+
+### `api/chats/warmup`・`api/chats/call-child` について
+
+`HatchApp.txt:157901,157906` の 2 行のみで、他の出現は無関係な
+`warmup` 単語。名前からは warmup＝事前準備、call-child＝子チャット呼び
+出しと推定され、**一覧取得とは無関係**とみられる。優先度は低い。
+
 ## 2. サイドチャットのセッション取得
 
 ### 2.1 新しい session_id を送ると新しいサイドチャットが作られる
@@ -85,7 +138,9 @@ IPA 自体の操作はしていない）。
 
 - `api/chats` 配下で一覧らしきエンドポイント（`list`、`all` など）は
   **strings には見当たらなかった**。`api/chats` に一致したのは上記の
-  `warmup` と `call-child` の 2 件だけ。
+  `warmup` と `call-child` の 2 件だけ。ただし 2026-12-27 の再調査で
+  `api/session/list` がセッション管理 API 群として見つかった（§1.1 参照）。
+  こちらは `api/chats` 配下ではないため、この節の grep には引っかからなかった。
 - `api/gadget` を含む文字列は 0 件。`GET /api/gadget/me` の裏付けは
   strings にはない（下記 §4 も参照）。
 - チャット一覧の取得方法として使えそうな HTTP エンドポイントは、
@@ -114,7 +169,7 @@ IPA 自体の操作はしていない）。
 | サイドチャットの存在確認 | ガジェット経路: `POST /chat/subscribe`（`open_side_chat()`、`link_client.py:659`）。200 = 存在、404 = なし | 高（コードあり。存在確認のみでイベントは読まない） |
 | チャットイベントの購読 | ガジェット経路: `POST /chat/subscribe`（`subscribe_chat()`、`link_client.py:679`、NDJSON） | 高（コードあり） |
 | メインの session_id | 送信の ack から取得（`muse_turn.py:332-337`） | 高（コードあり） |
-| チャット一覧 | ガジェット経路にはない（§1）。アプリ HTTP API にも strings からは見つからず | 未確認（§3.2 参照） |
+| チャット一覧 | ガジェット経路にはない（§1）。最有力候補は `api/session/list`（§1.1、Noise デーモン RPC の可能性が高い） | 未確認（ホスト・メソッド・body は未検証。実機での検証が必要） |
 | Muse の名前 | `GET /api/gadget/me` との情報があるが、vendored コードにも strings にも裏付けなし | **未確認**。実機での検証が必要 |
 | アプリのチャット UUID と session_id の対応 | 未確認（§2.3）。テストコマンドで判定すること | 未確認 |
 
@@ -122,9 +177,11 @@ IPA 自体の操作はしていない）。
 
 - ガジェット経路で取れるもの（VM 一覧・送信・購読・ack からの session_id
   取得）は vendored コードに裏付けがあり、chat 層はライブ検証済み。
-- チャット一覧と Muse の名前は、**どの経路から取るか自体が未確認**。
-  ガジェット経路には一覧 API がなく、IPA 文字列にも一覧らしき
-  エンドポイントは見当たらなかった。
+- チャット一覧は、**最有力候補として `api/session/list` が見つかった**
+  （§1.1）。ガジェット経路には一覧 API がなく、2026-12-27 の再調査まで
+  IPA 文字列にも一覧らしきエンドポイントは見当たらなかったが、
+  `api/session/list` はセッション管理 API 群として存在する。ホスト・
+  メソッド・body は未確認で、実機での検証が必要。
 - アプリの HTTP API（`api/chats/warmup`、`api/chats/call-child`）は文字列
   として存在するが、ホスト・認証・メソッド・body はすべて未確認。
   使うには実機での検証（§2.3 のテストコマンドを含む）が必要。
