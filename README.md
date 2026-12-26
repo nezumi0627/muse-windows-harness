@@ -84,6 +84,8 @@ muse-win-harness call --video --video-player auto
 
 通話の終了は Ctrl-C・`/quit`・`/exit`・標準入力の EOF です。WAV モードでは入力 WAV の終わり（その後 2 秒の猶予を置いて終了）でも終わります。終了時は `/voice/end-call` を送り、VM の承認（`end_call_acknowledged`）を確認してから終了します。
 
+`call` はデバイス登録をしない専用セッションで通話するため、`serve` の稼働中に実行しても `serve` の登録を奪いません。通話と PC 操作を並行して使えます。
+
 マイクとスピーカーの代わりに WAV ファイルで通話する（テスト用。PCM16LE モノラル 24 kHz）:
 
 ```bat

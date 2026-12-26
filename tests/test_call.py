@@ -16,6 +16,7 @@ import wave
 
 import pytest
 
+from fake_vm import FakeVm, make_pipes
 from muse_windows_harness import call, chat, cli, state
 from muse_windows_harness._vendor.voice_call import (
     FRAME_BYTES,
@@ -333,6 +334,7 @@ class FakeLiveAudio:
 class FakeCallConn:
     def __init__(self, session=None) -> None:
         self.session = session or object()
+        self.open_register_device = None
 
     async def __aenter__(self):
         return self
@@ -342,7 +344,9 @@ class FakeCallConn:
 
 
 def fake_open_for(fake):
-    async def fake_open(pairing, directory=None, *, vm_id=None, wake=True, connect=None):
+    async def fake_open(pairing, directory=None, *, vm_id=None, wake=True, connect=None,
+                        register_device=True):
+        fake.open_register_device = register_device
         return fake
 
     return fake_open
@@ -384,6 +388,88 @@ def test_run_call_wav_mode_returns_0(tmp_path, monkeypatch, capsys):
     assert made.kwargs["half_duplex"] is True
     assert made.realtime_input is False
     assert "Voice call ended: remote_end." in capsys.readouterr().out
+
+
+def test_run_call_opens_without_registering_device(tmp_path, monkeypatch):
+    """call takes its own non-registering session, so serve keeps its own."""
+    FakeCall.instances.clear()
+    saved_pairing(tmp_path)
+    fake = FakeCallConn()
+    monkeypatch.setattr(chat.ChatConnection, "open", fake_open_for(fake))
+    monkeypatch.setattr(call, "VoiceCall", FakeVoiceCall)
+    in_wav = tmp_path / "in.wav"
+    out_wav = tmp_path / "out.wav"
+    write_silent_wav(in_wav)
+    result = run(
+        call.run_call(
+            video=False,
+            live=False,
+            in_wav=str(in_wav),
+            out_wav=str(out_wav),
+            directory=tmp_path,
+        )
+    )
+    assert result == 0
+    assert fake.open_register_device is False
+
+
+# -- a real VoiceCall over a non-registering session (fake VM) --------------
+
+VM = {"vm_id": "vm-1", "vm_auth_token": "tok"}
+
+
+def test_run_call_voice_over_unregistered_session(tmp_path, monkeypatch, capsys):
+    """A real VoiceCall over a ChatConnection that never sent link.register.
+
+    Opens against the fake VM with register_device=False (the call's own
+    session, so serve keeps its registration), then the VM answers the
+    call with a transcript and closes the stream: the call ends remotely,
+    the transcript prints, and /voice/end-call is acknowledged.
+    """
+
+    async def scenario():
+        device_ws, vm_ws = make_pipes()
+        vm = FakeVm(vm_ws)
+        vm_task = asyncio.ensure_future(vm.serve())
+        handshake_task = asyncio.ensure_future(vm.handshake())
+
+        async def connect(url, headers):
+            return device_ws
+
+        monkeypatch.setattr(chat, "load_pairing", lambda directory: PAIRING)
+        monkeypatch.setattr(chat, "refresh_tokens", lambda *a, **k: PAIRING)
+        monkeypatch.setattr(chat, "fetch_vms", lambda pairing: ([VM], 200))
+        in_wav = tmp_path / "in.wav"
+        out_wav = tmp_path / "out.wav"
+        write_silent_wav(in_wav)
+        try:
+            result = await call.run_call(
+                video=False,
+                live=False,
+                in_wav=str(in_wav),
+                out_wav=str(out_wav),
+                directory=tmp_path,
+                connect=connect,
+                idle_timeout=10,
+                overall_timeout=30,
+            )
+        finally:
+            await asyncio.sleep(0.2)  # let any stray register arrive
+            handshake_done = handshake_task.done()
+            for task in (vm_task, handshake_task):
+                task.cancel()
+            await asyncio.gather(vm_task, handshake_task, return_exceptions=True)
+        assert handshake_done, "VM handshake never finished"
+        return result, vm
+
+    result, vm = run(scenario())
+    assert result == 0
+    assert vm.register_received is False
+    assert len(vm.voice_end_calls) == 1
+    assert vm.voice_end_calls[0]["call_id"]
+    out = capsys.readouterr().out
+    assert "Muse: Hello there." in out
+    assert "Voice call ended: remote_end." in out
 
 
 def test_run_call_wav_eof_ends_call(tmp_path, monkeypatch):

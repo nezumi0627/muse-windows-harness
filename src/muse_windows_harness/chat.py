@@ -460,11 +460,18 @@ class ChatConnection:
         vm_id: str | None = None,
         wake: bool = True,
         connect: Callable | None = None,
+        register_device: bool = True,
     ) -> "ChatConnection":
         """Connect to the VM: refresh tokens when due, fetch VMs, Noise handshake.
 
         Retries once after waking a VM the edge couldn't reach, and once
         after re-fetching VMs when the VM bearer was rejected.
+
+        With ``register_device=False`` no ``link.register`` is sent, so the
+        session never takes over another connection's device registration
+        (the SDK voice-call's pattern); the session still chats and calls.
+        ``serve`` keeps the registering session, and ``call`` opens its own
+        non-registering one, so the two can run side by side.
         """
         directory = directory or state.state_dir()
         try:
@@ -507,12 +514,14 @@ class ChatConnection:
                 device=describe_device(pairing["node_id"]),
                 run_command=_no_commands,
                 connect=connect,
+                register_device=register_device,
             )
             stop = asyncio.Event()
             task = asyncio.ensure_future(session.run(stop))
             try:
                 await session.wait_transport_ready(TRANSPORT_TIMEOUT_S)
-                await session.wait_registered(TRANSPORT_TIMEOUT_S)
+                if register_device:
+                    await session.wait_registered(TRANSPORT_TIMEOUT_S)
             except (asyncio.TimeoutError, ConnectionError):
                 outcome = task.result() if task.done() and not task.cancelled() else None
                 if isinstance(outcome, Outcome):

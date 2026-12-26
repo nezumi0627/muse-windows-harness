@@ -69,9 +69,14 @@ class FakeVm:
         self.decoder = NoiseFrameDecoder()
         self.messages = MessageDecoder()
         self.stream_id = 0  # the control stream's id
+        self.control_stream_id: int | None = None  # set once the device opens it
         self.muse_name = "Muse"
         # (method, path, body dict) of every /chat/* request, in arrival order.
         self.chat_requests: list[tuple[str, str, dict]] = []
+        # True once a link.register arrived on the control stream.
+        self.register_received = False
+        # (call_id, thread_id, started_at, ended_at) of every /voice/end-call.
+        self.voice_end_calls: list[dict] = []
         self.ack = ack or {"message_id": "u1", "session_id": "main"}
         self.events = list(events or [])
         self.subscribe_status = subscribe_status
@@ -140,6 +145,7 @@ class FakeVm:
 
     async def _accept_control(self, request) -> None:
         self.stream_id = request.stream_id
+        self.control_stream_id = request.stream_id
         await self.send_frame(
             ServiceFrame.response(
                 self.stream_id,
@@ -189,6 +195,77 @@ class FakeVm:
             ServiceFrame.body_chunk(request.stream_id, BodyChunk(data=b"", end_body=True))
         )
 
+    async def _answer_voice_realtime(self, request) -> None:
+        """Answer one voice call: readiness, a transcript, then remote end.
+
+        The client sends its start event as the first body chunk on the
+        stream; the call id (and thread id) come from it.
+        """
+        await self.send_frame(
+            ServiceFrame.response(
+                request.stream_id,
+                ApplicationResponse(
+                    status=200,
+                    headers=[Header("Content-Type", "application/x-ndjson")],
+                    end_body=False,
+                ),
+            )
+        )
+        call_id = None
+        thread_id = None
+        buffer = b""
+        while call_id is None:
+            _, frame = await self.next_request()
+            if frame.kind != "body_chunk" or frame.stream_id != request.stream_id:
+                continue
+            buffer += frame.value.data
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "hatch.voice.call.start":
+                    call_id = event["call_id"]
+                    thread_id = event.get("thread_id")
+        lines = [
+            {"type": "hatch.voice.session", "call_id": call_id,
+             "session_id": "sess-1", "thread_id": thread_id or "thread-1"},
+            {"type": "response.created", "response": {"id": "resp-1"}},
+            {"type": "response.output_audio_transcript.delta", "delta": "Hello "},
+            {"type": "response.output_audio_transcript.delta", "delta": "there."},
+            {"type": "response.output_audio_transcript.done",
+             "transcript": "Hello there."},
+        ]
+        for event in lines:
+            await self.send_frame(
+                ServiceFrame.body_chunk(
+                    request.stream_id,
+                    BodyChunk(data=(json.dumps(event) + "\n").encode()),
+                )
+            )
+        await self.send_frame(
+            ServiceFrame.body_chunk(
+                request.stream_id, BodyChunk(data=b"", end_body=True)
+            )
+        )
+
+    async def _answer_voice_end_call(self, request) -> None:
+        body = json.loads(request.value.body) if request.value.body else {}
+        self.voice_end_calls.append(body)
+        await self.send_frame(
+            ServiceFrame.response(
+                request.stream_id,
+                ApplicationResponse(
+                    status=200,
+                    body=json.dumps({"ok": True, "result": {"ok": True}}).encode(),
+                    end_body=True,
+                ),
+            )
+        )
+
     async def serve(self) -> None:
         """Answer requests until the device closes the connection."""
         await self._handshook.wait()
@@ -207,9 +284,21 @@ class FakeVm:
                     await self._answer_chat(frame)
                 elif path == "/chat/subscribe":
                     await self._answer_subscribe(frame)
+                elif path.startswith("/voice/realtime"):
+                    await self._answer_voice_realtime(frame)
+                elif path == "/voice/end-call":
+                    await self._answer_voice_end_call(frame)
             elif frame.kind == "body_chunk":
-                for message in self.messages.feed(frame.value.data):
-                    if message.get("method") == "link.register":
-                        await self.send_message(
-                            {"type": "res", "id": message["id"], "ok": True}
-                        )
+                # Only the control stream carries length-prefixed JSON
+                # messages; other streams (voice, subscribe) carry NDJSON,
+                # which must never reach the MessageDecoder.
+                if (
+                    self.control_stream_id is not None
+                    and frame.stream_id == self.control_stream_id
+                ):
+                    for message in self.messages.feed(frame.value.data):
+                        if message.get("method") == "link.register":
+                            self.register_received = True
+                            await self.send_message(
+                                {"type": "res", "id": message["id"], "ok": True}
+                            )

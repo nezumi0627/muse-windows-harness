@@ -3,7 +3,11 @@
 Wires the vendored SDK's :class:`~muse_windows_harness._vendor.voice_call.VoiceCall`
 and :class:`~muse_windows_harness._vendor.video_call.VideoCall` to the
 harness's own connection (:class:`~muse_windows_harness.chat.ChatConnection`,
-so token refresh, VM pick and wake behave exactly like ``chat``).
+so token refresh, VM pick and wake behave exactly like ``chat``) — but on
+its own dedicated session that never registers the device
+(``register_device=False``, the SDK voice-call's pattern). A call therefore
+runs alongside ``serve`` without stealing the registration ``serve`` holds,
+and ``chat`` and ``serve`` keep their registering sessions unchanged.
 
 Audio comes from the microphone and speaker by default (``--live``), or from
 a pair of WAV files (``--in-wav`` / ``--out-wav``, PCM16LE mono 24 kHz) for
@@ -227,7 +231,8 @@ async def run_call(
 
     try:
         async with await chat.ChatConnection.open(
-            pairing, directory, vm_id=vm_id, wake=wake, connect=connect
+            pairing, directory, vm_id=vm_id, wake=wake, connect=connect,
+            register_device=False,
         ) as conn:
             options = dict(
                 device_id=pairing["node_id"],
