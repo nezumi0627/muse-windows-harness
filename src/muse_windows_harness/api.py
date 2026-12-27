@@ -27,6 +27,12 @@ version bump and a note in the README):
   ``{"message_id", "session_id"}``
 - ``GET /api/messages?session=<id>&since=<ts|id>`` ->
   ``{"messages": [{"id", "role", "text", "ts"}]}``
+- ``GET /api/vm-history?limit=<n>`` -> ``{"messages", "channel",
+  "status"}``: the VM's own chat history (``GET /chat/history`` on
+  the daemon; see ``vm_history``). Messages carry ``id``, ``role``,
+  ``text``, ``ts`` and ``session_id`` (null when the event names
+  none). This is what the desktop shows on open; ``/api/messages``
+  stays the live stream of what this API saw.
 - ``POST /api/serve/start`` ``{"yolo"?}`` ->
   ``{"serve_running": true, "yolo"}``
 - ``POST /api/serve/stop`` -> ``{"serve_running": false}``
@@ -49,8 +55,10 @@ version bump and a note in the README):
   any reply is cached as the remote source)
 
 Known limits: message history only holds what this API server itself
-sent and received while running (see ``history``); ``vm_connected``
-only says a connection is open, not that the VM is reachable right now.
+sent and received while running (see ``history``) — the VM's own
+history is available separately as ``GET /api/vm-history`` (see
+``vm_history``); ``vm_connected`` only says a connection is open, not
+that the VM is reachable right now.
 """
 
 from __future__ import annotations
@@ -75,6 +83,7 @@ from muse_windows_harness import (
     service,
     sessions,
     state,
+    vm_history,
 )
 from muse_windows_harness._vendor.link_client import RequestRejected
 
@@ -458,6 +467,16 @@ class HarnessApi:
         )
         return {"id": session_id, "exists": exists}
 
+    def vm_history(self, limit: int = vm_history.DEFAULT_LIMIT) -> dict:
+        """The VM's own chat history (blocking; the handler thread has no loop)."""
+        return asyncio.run(
+            vm_history.fetch_vm_history(
+                self.directory,
+                limit,
+                connection=self._probe_connection,
+            )
+        )
+
     def run(self, *, port: int = DEFAULT_PORT) -> None:
         """Serve the API in the foreground until Ctrl-C or :meth:`stop`."""
         self.bridge.start()
@@ -562,6 +581,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                     200,
                     {"messages": api.chat_history.messages(session_id, since=since)},
                 )
+            elif method == "GET" and parsed.path == "/api/vm-history":
+                raw_limit = query.get("limit", [None])[0]
+                try:
+                    limit = (
+                        int(raw_limit)
+                        if raw_limit is not None
+                        else vm_history.DEFAULT_LIMIT
+                    )
+                except ValueError:
+                    raise _BadRequest("limit must be a number") from None
+                self._send_json(200, api.vm_history(limit))
             elif method == "GET" and parsed.path == "/api/activity":
                 self._send_json(200, {"entries": api.activity_log.entries()})
             elif method == "GET" and parsed.path == "/api/sessions":

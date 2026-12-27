@@ -95,6 +95,7 @@ muse-win-harness sessions new --title "買い物メモ"
 muse-win-harness sessions rename <session_id> "新しいタイトル"
 muse-win-harness sessions check <session_id>
 muse-win-harness sessions probe [--session-id <session_id>]
+muse-win-harness sessions history [--limit 20] [--json]
 ```
 
 - `list`: セッションの一覧を表示します。メインが先頭、残りは最終発言の新しい順です。各行は `id  タイトル (出所, メッセージ数, 最終時刻)` の形で、出所は `main`（メイン）／`local`（このハーネスで送受信した履歴・登録したもの）／`remote`（プローブで取得してキャッシュしたもの）です。タイトルは最初のユーザー発言の先頭40文字から作ります。`--json` で JSON 出力もできます。
@@ -102,6 +103,7 @@ muse-win-harness sessions probe [--session-id <session_id>]
 - `rename`: ローカルタイトルのみを変更します（VM 側のリネームは未確認のため触りません）。
 - `check`: Muse がそのサイドチャットを持っているか確認します（`POST /chat/subscribe`、200=存在、404=なし）。存在すれば終了コード 0、なければ 3 です。デバイス登録をしない接続を使うため、`serve` 稼働中でも実行できます。
 - `probe`: `api/session/list` のプローブ（RESEARCH.md §1.1）を実行します。読み取りのみで、チャットメッセージは一切送りません。デバイス登録をしない接続を使うため、`serve` 稼働中でも実行できます。いずれかのプローブがセッションの配列を返したら、その内容を `sessions.json` へキャッシュし、次回からの `list` に `remote` として出ます。既知の session_id がある場合は `--session-id` で渡すと `GET /api/session/list/<id>` も試します。単体スクリプトとして `probe_session_list.py`（リポジトリ直下）も同じ処理を実行します。
+- `history`: VM 自身が持つチャット履歴を `GET /chat/history` で取って表示します。デスクトップが開いたときに表示する「本物の履歴」はこれです。`--limit` で件数（既定 20、最大 100）、`--json` で JSON 出力。読み取りのみで、デバイス登録をしない接続を使うため `serve` 稼働中でも実行できます。どのチャットの履歴か・並び順は RESEARCH.md §1.1 の記録を参照（`channel: "all"` のため複数チャット分が混ざる可能性があり、イベントに `session_id` が付いている場合だけ絞り込めます）。
 
 ローカルのタイトルと remote キャッシュは `%LOCALAPPDATA%\MuseGadgetPair\sessions.json` に保存されます。ファイルが無くても壊れていても一覧は空として動作し、保存に失敗しても動作を妨げません。
 
@@ -269,7 +271,8 @@ muse-win-harness api
 | GET | `/api/health` | `{"ok": true}` |
 | GET | `/api/status` | `{"paired", "vm_connected", "serve_running", "yolo", "version"}` |
 | POST | `/api/chat` | `{"message": "...", "session": "<任意>"}` → `{"message_id", "session_id"}`。送信のみで、返信は `GET /api/messages` で取得します |
-| GET | `/api/messages?session=<id>&since=<ISO時刻\|message_id>` | `{"messages": [{"id", "role": "user\|muse", "text", "ts"}]}` |
+| GET | `/api/messages?session=<id>&since=<ISO時刻\|message_id>` | `{"messages": [{"id", "role": "user\|muse", "text", "ts"}]}`。この API が送受信した分だけ（本物の履歴は `/api/vm-history`） |
+| GET | `/api/vm-history?limit=<n>` | `{"messages": [{"id", "role", "text", "ts", "session_id"}], "channel", "status"}`。VM 自身のチャット履歴（`GET /chat/history`）。既定 20 件、最大 100 件 |
 | POST | `/api/serve/start` | `{"yolo": bool}`（任意）→ `{"serve_running": true, "yolo"}`。serve をスレッドで開始します |
 | POST | `/api/serve/stop` | → `{"serve_running": false}` |
 | POST | `/api/yolo` | `{"enabled": bool}` → `{"yolo"}`。serve 稼働中でも切替でき、次に invoke されるコマンドから反映されます |

@@ -24,6 +24,7 @@ from muse_windows_harness import (
     service,
     sessions,
     state,
+    vm_history,
     wakeword,
 )
 from muse_windows_harness._vendor.voice_call import positive_seconds
@@ -268,6 +269,25 @@ def cmd_sessions(args) -> int:
                 sessions.probe_sessions(directory, args.session_id)
             )
             _print_probe_result(result, as_json=args.json)
+            return 0
+        if command == "history":
+            result = asyncio.run(
+                vm_history.fetch_vm_history(directory, args.limit)
+            )
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"VM history: {len(result['messages'])} messages "
+                    f"(channel {result['channel']}, HTTP {result['status']})"
+                )
+                for message in result["messages"]:
+                    session = message.get("session_id") or "-"
+                    ts = message.get("ts") or "-"
+                    print(
+                        f"[{message['id']}] {message['role']} "
+                        f"({session}, {ts}): {message['text']}"
+                    )
             return 0
     except chat.ChatError as exc:
         _explain_chat_error(exc)
@@ -654,6 +674,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="print the probe result as JSON"
     )
     sessions_probe.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+
+    sessions_history = sessions_sub.add_parser(
+        "history",
+        help="fetch the VM's own chat history (GET /chat/history) on a non-registering connection",
+    )
+    sessions_history.add_argument(
+        "--limit",
+        type=int,
+        default=vm_history.DEFAULT_LIMIT,
+        help="how many recent events to ask for (default 20, max 100)",
+    )
+    sessions_history.add_argument(
+        "--json", action="store_true", help="print the history as JSON"
+    )
+    sessions_history.add_argument(
         "--credentials-dir",
         default=None,
         help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",

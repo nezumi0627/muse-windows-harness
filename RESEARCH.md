@@ -137,6 +137,17 @@ remote sessions: none found
 - **`/chat/history?limit=20` は 200 で返る。** gadget 資格情報で履歴が読める。`result` は `{"channel": "all", "chat_events": [...]}` の形で、各イベントに `agent_id`・`chat_context`（`chat_kind: "direct"`、`device: "app-audio"`、`device_id`）が含まれる。どのチャットの履歴か（メインか全部か）はこの呼び出しだけでは未確定。`session_id` パラメータ付きで特定チャットの履歴が取れるかは未検証の次の調査項目。
 - `sessions list` は probe 後も `main` のみ（想定通り）。
 
+### `/chat/history` の読み取り — 実装済み（2026-12-27、未実機確認）
+
+`GET /chat/history?limit=20` が gadget 経路で読めることを受け、ハーネスに `vm_history.py`（`GET /api/vm-history`、CLI `sessions history`）を追加した。イベントの形は vendored パーサーから読んだもの（ESP32 `muse_apps_chat.c` の `chat_parser` と `muse_turn.py`）：各イベントは `event` / `type` / `seq` / `payload{role, message_id|id, text|content|display_text, transcript}` を持ち、`agent_id` / `chat_context` など余計な欄は無視する。テキストは `display_text` → 自分の transcript 行 → `content` の順（`muse_turn._final_text` を再利用）。id は `assistant-msg-` 接頭辞を除いた bare 形。同じ id は最後の出現を残し（最終イベントの文言が勝つ）、全イベントに数値 `seq` があればそれで昇順に並べる。
+
+**実機でまだ確認していないこと（`sessions history` を PC で実行して確かめる）：**
+
+- イベントに `session_id` が付いているか。付いていれば `session_id` 欄で絞り込める。付いていなければ `channel: "all"` のまま複数チャット分が混ざる。
+- 並び順。`seq` が無ければ daemon の返す順のまま表示する。
+- タイムスタンプ欄があるか。無ければ `ts` は空になる。
+- `limit=1` で最新 1 件が返るか（ESP32 の前提）。
+
 REST 候補（`https://muse.ai/api/session/list`、系統 A のユーザーセッション
 認証）は、Noise が不発だった場合の次点。系統 A のトークン取得自体が
 未解決（`~/workspace/muse-ipa-analysis/auth.md` §5 参照）のため、
