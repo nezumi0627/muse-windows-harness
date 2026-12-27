@@ -93,7 +93,10 @@ DEFAULT_PORT = 8765
 BIND_HOST = "127.0.0.1"
 MAIN_SESSION = "main"
 SUBSCRIBE_RETRY_S = 2.0
-SEND_TIMEOUT_S = 70
+# The bridge's budget for one send_only call: the subscribe-open wait
+# (SUBSCRIBE_OPEN_TIMEOUT_S, 30s) plus the send itself (60s), with room
+# for the subscription cleanup.
+SEND_TIMEOUT_S = 100
 
 
 # -- chat bridge ----------------------------------------------------------

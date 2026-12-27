@@ -180,6 +180,60 @@ def test_send_only_returns_the_ack_message_id():
     run(scenario())
 
 
+def test_send_only_opens_subscribe_first_for_a_fresh_side_chat():
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [],
+            ack={"message_id": "u1", "session_id": "fresh-chat"},
+            subscribe_404_once=True,
+        )
+        try:
+            # The first subscription 404s (Muse doesn't know the chat yet);
+            # the message creates it, and the send still goes ahead.
+            ack = await chat.send_only(session, "hello", "fresh-chat")
+            assert ack["message_id"] == "u1"
+            assert ack["session_id"] == "fresh-chat"
+            kinds = [(m, p) for m, p, _ in vm.chat_requests]
+            assert kinds == [("POST", "/chat/subscribe"), ("POST", "/chat/stream")]
+            _, _, sent = vm.chat_requests[1]
+            assert sent["session_id"] == "fresh-chat"
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
+def test_send_only_to_an_existing_side_chat_subscribes_first():
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [], ack={"message_id": "u1", "session_id": "side-1"}
+        )
+        try:
+            ack = await chat.send_only(session, "hello", "side-1")
+            assert ack["message_id"] == "u1"
+            kinds = [(m, p) for m, p, _ in vm.chat_requests]
+            assert kinds == [("POST", "/chat/subscribe"), ("POST", "/chat/stream")]
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
+def test_send_only_subscription_failure_means_the_message_was_not_sent():
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [], subscribe_status=403
+        )
+        try:
+            with pytest.raises(chat.ChatError, match="could not follow"):
+                await chat.send_only(session, "hello", "side-1")
+            assert vm.chat_requests == [("POST", "/chat/subscribe", {"session_id": "side-1"})]
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
 def test_fresh_side_chat_is_created_by_the_message():
     async def scenario():
         fresh_answer = [

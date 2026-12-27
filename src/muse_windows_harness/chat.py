@@ -430,15 +430,60 @@ async def send_and_wait(
             await asyncio.wait(tasks, timeout=CLEANUP_S)
 
 
-async def send_only(
-    session: LinkSession, message: str, session_id: str | None = None
-) -> dict:
-    """Send a message and return Muse's acknowledgement (with ``message_id``)."""
-    ack = await asyncio.wait_for(session.send_chat(message, session_id), timeout=60)
+def _ack_result(ack: dict) -> dict:
+    """Muse's acknowledgement payload, with its message id checked."""
     result = acknowledgement(ack).get("result", {})
     if not isinstance(result, dict) or not result.get("message_id"):
         raise ChatError("Muse accepted the message without an acknowledgement")
     return result
+
+
+async def _subscribe_discard(
+    session: LinkSession, session_id: str, opened: asyncio.Event
+) -> None:
+    """Consume a chat subscription, dropping its events.
+
+    ``send_only`` opens the subscribe first for a side chat (mirroring
+    :func:`send_and_wait`); it needs the stream open, not the events.
+    """
+    async for _event in session.subscribe_chat(session_id, opened=opened):
+        pass
+
+
+async def send_only(
+    session: LinkSession, message: str, session_id: str | None = None
+) -> dict:
+    """Send a message and return Muse's acknowledgement (with ``message_id``).
+
+    For a side chat the subscription opens first, mirroring
+    :func:`send_and_wait`: a 404 means Muse doesn't know the chat yet and
+    the message creates it, so the send still goes ahead; any other
+    subscription failure means the message was not sent. The main chat
+    (no ``session_id``) sends directly, as before.
+    """
+    if not session_id:
+        ack = await asyncio.wait_for(session.send_chat(message, None), timeout=60)
+        return _ack_result(ack)
+    opened = asyncio.Event()
+    follower = asyncio.ensure_future(
+        _subscribe_discard(session, session_id, opened)
+    )
+    try:
+        await _wait_for_event(opened, follower, SUBSCRIBE_OPEN_TIMEOUT_S)
+        if not opened.is_set():
+            failure = None if not follower.done() or follower.cancelled() else follower.exception()
+            if not (isinstance(failure, HttpStreamError) and failure.status == 404):
+                why = _stream_problem(follower) if follower.done() else "it did not open in time"
+                raise ChatError(
+                    f"could not follow Muse's replies ({why}); the message was not sent"
+                )
+            # Fresh: Muse doesn't know this side chat; the message creates it.
+        ack = await asyncio.wait_for(session.send_chat(message, session_id), timeout=60)
+        return _ack_result(ack)
+    finally:
+        if not follower.done():
+            follower.cancel()
+        await asyncio.wait({follower}, timeout=CLEANUP_S)
 
 
 # -- connection -------------------------------------------------------------

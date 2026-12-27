@@ -347,6 +347,49 @@ def test_chat_main_session_sends_without_session_id(tmp_path):
         server.close()
 
 
+def test_chat_fresh_side_chat_send_returns_200(tmp_path):
+    """POST /api/chat to a side chat Muse doesn't know yet still sends.
+
+    The subscribe-first step (mirroring send_and_wait) sees the 404 and
+    treats the chat as fresh, so the message creates it instead of the
+    API answering 502.
+    """
+    box: dict = {}
+
+    async def factory():
+        session, vm, stop, task, vm_task = await connected_session(
+            [],
+            ack={"message_id": "u1", "session_id": "fresh-chat"},
+            subscribe_404_once=True,
+        )
+        box["session"] = session
+        box["vm"] = vm
+        box["stop"] = stop
+        box["task"] = task
+        box["vm_task"] = vm_task
+        return chat.ChatConnection(session, stop, task)
+
+    server = RunningApi(tmp_path, connection_factory=factory)
+    try:
+        status, payload = server.call(
+            "POST", "/api/chat", {"message": "やあ", "session": "fresh-chat"}
+        )
+        assert status == 200
+        assert payload == {"message_id": "u1", "session_id": "fresh-chat"}
+        kinds = [(m, p) for m, p, _ in box["vm"].chat_requests]
+        # Subscribe first, then the send; the background subscriber's own
+        # /chat/subscribe follows after the send returns.
+        assert kinds[:2] == [("POST", "/chat/subscribe"), ("POST", "/chat/stream")]
+    finally:
+        loop = server.obj.bridge._loop
+        if box and loop is not None:
+            async def cleanup():
+                await close(box["session"], box["stop"], box["task"], box["vm_task"])
+
+            asyncio.run_coroutine_threadsafe(cleanup(), loop).result(10)
+        server.close()
+
+
 def test_chat_rejected_by_muse_is_502(tmp_path):
     """A VM refusal of /chat/stream surfaces as 502, not 500."""
     box: dict = {}
