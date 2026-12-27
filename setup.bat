@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 REM ============================================================================
 REM setup.bat — muse-windows-harness + muse-windows-harness-desktop の
 REM セットアップをできるだけ 1 コマンドで行うスクリプト（Windows 専用）。
@@ -245,7 +245,7 @@ set "HEALTH_WAIT=0"
 :wait_health
 curl -s -H "X-Harness-Token: !API_TOKEN!" http://127.0.0.1:8765/api/health | findstr /C:"\"ok\": true" >nul
 if not errorlevel 1 (
-  echo     OK: API の health を確認しました (http://127.0.0.1:8765/api/health)。
+  echo     OK: API の health を確認しました。http://127.0.0.1:8765/api/health
   exit /b 0
 )
 set /a HEALTH_WAIT+=1

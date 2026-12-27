@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 REM muse-win-harness: one-command .exe build (run on Windows, in the repo root).
 REM Requires Python 3.11+ with the `py` launcher.
 REM NOTE: PyInstaller cannot cross-build a Windows .exe from Linux,

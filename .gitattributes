@@ -1,0 +1,3 @@
+# Batch files must check out with CRLF so cmd.exe parses them.
+# (BOM in the file itself tells cmd.exe the text is UTF-8.)
+*.bat text eol=crlf
