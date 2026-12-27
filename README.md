@@ -1,6 +1,6 @@
 # muse-windows-harness
 
-Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、Muse から自分の Windows PC を操作させたりするためのツールです。バージョン 0.4.0。
+Windows 常駐ハーネス for Muse。自分の Muse とチャットしたり、Muse から自分の Windows PC を操作させたりするためのツールです。バージョン 0.5.0。
 
 - `chat`: Muse とチャットする（対話式・1回送信）
 - `call`: Muse と音声通話・ビデオ通話をする
@@ -86,6 +86,24 @@ muse-win-harness chat --message "こんにちは" --send-only
 ```bat
 muse-win-harness chat --message "テスト" --session 281e1da5-fbe2-4c05-b1ff-680cec329372
 ```
+
+### sessions: チャット（セッション）の一覧・管理
+
+```bat
+muse-win-harness sessions list
+muse-win-harness sessions new --title "買い物メモ"
+muse-win-harness sessions rename <session_id> "新しいタイトル"
+muse-win-harness sessions check <session_id>
+muse-win-harness sessions probe [--session-id <session_id>]
+```
+
+- `list`: セッションの一覧を表示します。メインが先頭、残りは最終発言の新しい順です。各行は `id  タイトル (出所, メッセージ数, 最終時刻)` の形で、出所は `main`（メイン）／`local`（このハーネスで送受信した履歴・登録したもの）／`remote`（プローブで取得してキャッシュしたもの）です。タイトルは最初のユーザー発言の先頭40文字から作ります。`--json` で JSON 出力もできます。
+- `new`: 新しいローカルセッション ID（UUID）を発行して登録します。SDK の意味でのチャット作成は初回送信時に起きるため、ここでは登録のみです。
+- `rename`: ローカルタイトルのみを変更します（VM 側のリネームは未確認のため触りません）。
+- `check`: Muse がそのサイドチャットを持っているか確認します（`POST /chat/subscribe`、200=存在、404=なし）。存在すれば終了コード 0、なければ 3 です。デバイス登録をしない接続を使うため、`serve` 稼働中でも実行できます。
+- `probe`: `api/session/list` のプローブ（RESEARCH.md §1.1）を実行します。読み取りのみで、チャットメッセージは一切送りません。デバイス登録をしない接続を使うため、`serve` 稼働中でも実行できます。いずれかのプローブがセッションの配列を返したら、その内容を `sessions.json` へキャッシュし、次回からの `list` に `remote` として出ます。既知の session_id がある場合は `--session-id` で渡すと `GET /api/session/list/<id>` も試します。単体スクリプトとして `probe_session_list.py`（リポジトリ直下）も同じ処理を実行します。
+
+ローカルのタイトルと remote キャッシュは `%LOCALAPPDATA%\MuseGadgetPair\sessions.json` に保存されます。ファイルが無くても壊れていても一覧は空として動作し、保存に失敗しても動作を妨げません。
 
 ### call: Muse と通話する
 
@@ -256,6 +274,11 @@ muse-win-harness api
 | POST | `/api/serve/stop` | → `{"serve_running": false}` |
 | POST | `/api/yolo` | `{"enabled": bool}` → `{"yolo"}`。serve 稼働中でも切替でき、次に invoke されるコマンドから反映されます |
 | GET | `/api/activity` | `{"entries": [{"ts", "command", "result", "ok"}]}`。Muse が invoke したコマンドと結果の一覧（メモリ内リングバッファ＋ `activity.jsonl` に永続化） |
+| GET | `/api/sessions` | `{"sessions": [{"id", "title", "source", "message_count", "last_ts"}]}`。`source` は `main`／`local`／`remote` |
+| POST | `/api/sessions` | `{"title": "..."}`（任意）→ `{"id", "title", "source": "local"}`。新しい UUID を発行してローカルに登録します |
+| POST | `/api/sessions/{id}/rename` | `{"title": "..."}` → `{"id", "title"}`。ローカルタイトルのみ変更します |
+| GET | `/api/sessions/{id}/exists` | → `{"id", "exists": bool}`。Muse がそのサイドチャットを持っているか（デバイス登録をしない接続で確認） |
+| POST | `/api/sessions/probe` | `{"session_id": "..."}`（任意）→ `{"probes": [...], "remote_sessions": [...] または null, "cached": bool}`。`api/session/list` の読み取り専用プローブを実行します |
 
 備考:
 

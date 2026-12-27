@@ -56,78 +56,40 @@ REST か Noise かを断定できない。Watch 側の並びからは Noise が�
 新規認証は不要。ペアリング済みの PC で、ハーネスをインストールした状態
 （`setup.bat` 済み、または `py -m pip install .` 済み）で実行する。
 ライブリクエストはこの手順自体が送るものだけ（下記のプローブ 4 件）で、
-それ以外にアプリや Muse への送信はしない。
+それ以外にアプリや Muse への送信はしない。プローブは v0.5.0 の
+`sessions probe`（`muse_windows_harness.sessions.probe_sessions`）に
+実装済みで、CLI とローカル API と単体スクリプトの 3 経路はいずれも
+同じ実装を呼ぶ。接続は `ChatConnection.open(..., register_device=False)`
+で開くため、`serve` のデバイス登録を奪わず、`serve` 稼働中でも実行できる。
 
-**手順 1 — プローブスクリプトを保存する。** 下記を `probe_session_list.py`
-として保存する（場所はどこでもよい。ハーネスのリポジトリ直下でよい）。
-`ChatConnection.open(..., register_device=False)` で開くため、`serve` の
-デバイス登録を奪わず、`serve` 稼働中でも実行できる。
+**方法 A — CLI（いちばん手軽）。** 既知の session_id（例: アプリの
+チャット UUID）があれば `--session-id` に渡す。無ければ引数なしでよい
+（その場合は手順 3 は飛ばす）。
 
-```python
-"""Chat-list probe (RESEARCH.md §1.1). Read-only: sends no chat messages.
-
-Usage:
-    py probe_session_list.py [<known session_id>]
-
-Prints one line per probe plus the reply body (first 2000 chars).
-A 404 / non-2xx status is a normal result, not a crash: it just means
-that path is not the list endpoint.
-"""
-
-import asyncio
-import json
-import sys
-
-from muse_windows_harness import chat
-from muse_windows_harness._vendor.noise import Header
-
-
-async def main() -> int:
-    known = sys.argv[1] if len(sys.argv) > 1 else None
-    pairing = chat.load_pairing()  # reads %LOCALAPPDATA%\MuseGadgetPair\pairing.json
-    probes = [
-        # (method, path, body)
-        ("GET", "/api/session/list", b""),
-        ("POST", "/api/session/list", b"{}"),
-        ("GET", "/chat/history?limit=20", b""),
-    ]
-    if known:
-        probes.insert(
-            2, ("GET", f"/api/session/list/{known}", b"")
-        )
-    async with await chat.ChatConnection.open(
-        pairing, register_device=False
-    ) as conn:
-        for method, path, body in probes:
-            # Same headers _post_chat / _read_muse_name use (x-request-id,
-            # x-app-id, plus Content-Type for a JSON body).
-            headers = conn.session._http_headers(
-                [Header("Content-Type", "application/json")] if body else []
-            )
-            try:
-                reply = await conn.session.request(
-                    method, path, body, headers=headers
-                )
-            except Exception as exc:  # noqa: BLE001 — probe: report and continue
-                print(f"{method} {path} -> ERROR {type(exc).__name__}: {exc}")
-                continue
-            print(f"{method} {path} -> status={reply.get('status')} ok={reply.get('ok')}")
-            print(json.dumps(reply.get("response"), ensure_ascii=False, indent=2)[:2000])
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+```bat
+muse-win-harness sessions probe --session-id 281e1da5-fbe2-4c05-b1ff-680cec329372
 ```
 
-**手順 2 — 実行する。** 既知の session_id（例: アプリのチャット UUID）が
-あれば第 1 引数に渡す。無ければ引数なしでよい（その場合は手順 3 は飛ばす）。
+**方法 B — ローカル API。** `muse-win-harness api` の起動中に、トークン
+（`%LOCALAPPDATA%\MuseGadgetPair\api-token.txt`）を `X-Harness-Token`
+ヘッダに付けて呼ぶ。
+
+```bat
+curl -X POST http://127.0.0.1:8765/api/sessions/probe -H "X-Harness-Token: <トークン>" -H "Content-Type: application/json" -d "{\"session_id\": \"281e1da5-fbe2-4c05-b1ff-680cec329372\"}"
+```
+
+応答は `{"probes": [...], "remote_sessions": [...] または null, "cached": bool}`。
+各 probe は `method`・`path`・`status`・`ok`・`summary`（配列なら要素数と
+各要素のキー名、そうでなければ先頭 200 文字程度）を持つ。
+
+**方法 C — 単体スクリプト。** リポジトリ直下の `probe_session_list.py`
+（`sessions probe` と同じ実装の薄いラッパー）。
 
 ```bat
 py probe_session_list.py 281e1da5-fbe2-4c05-b1ff-680cec329372
 ```
 
-**試す順序と判定（スクリプト内の probes の並びと同じ）:**
+**試す順序と判定（プローブの並びと同じ）:**
 
 1. `GET /api/session/list`（daemon、既定の service）— 200 かつ
    `response` にセッションの配列（`id` / `session_id` / `title` らしい
@@ -143,11 +105,26 @@ py probe_session_list.py 281e1da5-fbe2-4c05-b1ff-680cec329372
    確認できる。ただしこれは一覧ではなく 1 チャットの履歴とみられる
    （どのチャットの履歴かは、この呼び出しの文脈＝メインのものと推定）。
 
-**結果の記録方法:** 各プローブの `status`・`ok`・`response` の先頭
-（キー名だけでもよい）をそのまま RESEARCH.md のこの節へ追記すること。
-200 が返った場合は `response` の全体像（配列か・各要素のキー名か）も
-記録すること。404 の場合は「そのパスは存在しない」とだけ記録し、
-次へ進むこと。
+いずれかのプローブがセッションの配列を返した場合、その内容は
+`sessions.json`（`%LOCALAPPDATA%\MuseGadgetPair\sessions.json`）へ
+`remote` として自動でキャッシュされ、次回からの
+`muse-win-harness sessions list`（および `GET /api/sessions`）に
+`source: "remote"` として出る。
+
+**結果の記録方法:** 各プローブの `method`・`path`・`status`・`ok`・
+`summary`（配列なら要素数と各要素のキー名、そうでなければ先頭 200 文字
+程度）をそのまま RESEARCH.md のこの節へ追記すること。`sessions probe
+--json` または `POST /api/sessions/probe` の応答をそのまま貼るのが
+確実。200 が返った場合は `response` の全体像（配列か・各要素のキー名か）
+も記録すること。404 の場合は「そのパスは存在しない」とだけ記録し、
+次へ進むこと。実測記録の置き場はこの節の末尾（「### 実測記録」）とする。
+
+### 実測記録
+
+_まだ実測なし。_ `sessions probe`（または `POST /api/sessions/probe`）
+を実行したら、各プローブの `method`・`path`・`status`・`ok`・`summary`
+をここに貼ること。200 が返った場合は配列の全体像（各要素のキー名）
+も記録すること。
 
 REST 候補（`https://muse.ai/api/session/list`、系統 A のユーザーセッション
 認証）は、Noise が不発だった場合の次点。系統 A のトークン取得自体が
