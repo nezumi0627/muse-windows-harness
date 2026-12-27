@@ -70,7 +70,7 @@ def run(coro):
 
 
 async def connected_session(vm_events, *, ack=None, subscribe_status=200,
-                            subscribe_404_once=False):
+                            subscribe_404_once=False, chat_status=200):
     """A registered LinkSession talking to a fake VM, plus its stop/task."""
     device_ws, vm_ws = make_pipes()
 
@@ -91,6 +91,7 @@ async def connected_session(vm_events, *, ack=None, subscribe_status=200,
         events=vm_events,
         subscribe_status=subscribe_status,
         subscribe_404_once=subscribe_404_once,
+        chat_status=chat_status,
     )
     stop = asyncio.Event()
     task = asyncio.ensure_future(session.run(stop))

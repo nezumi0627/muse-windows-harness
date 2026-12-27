@@ -309,6 +309,75 @@ def test_chat_round_trip_through_fake_vm(tmp_path):
         server.close()
 
 
+def test_chat_main_session_sends_without_session_id(tmp_path):
+    """POST /api/chat with session "main" must not send session_id "main".
+
+    "main" is the harness's local alias for the main chat; the VM takes
+    no session_id for it. Forwarding the literal string would target a
+    side chat with that id (and the VM rejects it).
+    """
+    box: dict = {}
+
+    async def factory():
+        session, vm, stop, task, vm_task = await connected_session(ANSWER)
+        box["session"] = session
+        box["vm"] = vm
+        box["stop"] = stop
+        box["task"] = task
+        box["vm_task"] = vm_task
+        return chat.ChatConnection(session, stop, task)
+
+    server = RunningApi(tmp_path, connection_factory=factory)
+    try:
+        status, payload = server.call(
+            "POST", "/api/chat", {"message": "やあ", "session": "main"}
+        )
+        assert status == 200
+        assert payload == {"message_id": "u1", "session_id": "main"}
+        sent = [b for (_m, p, b) in box["vm"].chat_requests if p == "/chat/stream"]
+        assert sent, "no /chat/stream request reached the fake VM"
+        assert "session_id" not in sent[-1]
+    finally:
+        loop = server.obj.bridge._loop
+        if box and loop is not None:
+            async def cleanup():
+                await close(box["session"], box["stop"], box["task"], box["vm_task"])
+
+            asyncio.run_coroutine_threadsafe(cleanup(), loop).result(10)
+        server.close()
+
+
+def test_chat_rejected_by_muse_is_502(tmp_path):
+    """A VM refusal of /chat/stream surfaces as 502, not 500."""
+    box: dict = {}
+
+    async def factory():
+        session, vm, stop, task, vm_task = await connected_session(
+            ANSWER, chat_status=404
+        )
+        box["session"] = session
+        box["stop"] = stop
+        box["task"] = task
+        box["vm_task"] = vm_task
+        return chat.ChatConnection(session, stop, task)
+
+    server = RunningApi(tmp_path, connection_factory=factory)
+    try:
+        status, payload = server.call(
+            "POST", "/api/chat", {"message": "やあ", "session": "main"}
+        )
+        assert status == 502
+        assert "HTTP 404" in payload["error"]
+    finally:
+        loop = server.obj.bridge._loop
+        if box and loop is not None:
+            async def cleanup():
+                await close(box["session"], box["stop"], box["task"], box["vm_task"])
+
+            asyncio.run_coroutine_threadsafe(cleanup(), loop).result(10)
+        server.close()
+
+
 # -- CLI ---------------------------------------------------------------------
 
 def test_api_cli_parses_port_and_show_token():

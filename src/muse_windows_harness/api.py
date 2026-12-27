@@ -76,6 +76,7 @@ from muse_windows_harness import (
     sessions,
     state,
 )
+from muse_windows_harness._vendor.link_client import RequestRejected
 
 log = logging.getLogger(__name__)
 
@@ -220,11 +221,17 @@ class ChatBridge:
     def send(self, message: str, session_id: str | None = None) -> dict:
         """Send a message; returns ``{"message_id", "session_id"}``."""
         session_key = session_id or MAIN_SESSION
+        # "main" is the harness's local alias for the main chat. The VM
+        # takes no session_id for the main chat; forwarding the literal
+        # string "main" would target a side chat with that id (and the VM
+        # rejects it), so translate it to None here. History and the
+        # subscriber still use the local "main" key.
+        vm_session = None if session_key == MAIN_SESSION else session_id
         with self._lock:
             conn = self.ensure_connection()
             try:
                 ack = self._run(
-                    conn.send_only(message, session_id), SEND_TIMEOUT_S
+                    conn.send_only(message, vm_session), SEND_TIMEOUT_S
                 )
             except Exception:
                 self._drop_connection()
@@ -630,7 +637,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "not found"})
         except _BadRequest as exc:
             self._send_json(400, {"error": str(exc)})
-        except chat.ChatError as exc:
+        except (chat.ChatError, RequestRejected) as exc:
+            # A VM-side refusal (e.g. the send was rejected) is a
+            # downstream failure, not an internal error.
             self._send_json(502, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001 - handler boundary
             log.warning("API %s %s failed: %s", method, parsed.path, exc)
