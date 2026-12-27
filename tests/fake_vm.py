@@ -64,6 +64,7 @@ class FakeVm:
         subscribe_status: int = 200,
         subscribe_404_once: bool = False,
         chat_status: int = 200,
+        probe_responses: dict[str, tuple[int, object]] | None = None,
     ) -> None:
         self.ws = ws
         self.decoder = NoiseFrameDecoder()
@@ -82,6 +83,9 @@ class FakeVm:
         self.subscribe_status = subscribe_status
         self.subscribe_404_once = subscribe_404_once
         self.chat_status = chat_status
+        # path -> (status, JSON body) for LinkSession.request() probes
+        # (e.g. "/api/session/list"); paths not listed get no answer.
+        self.probe_responses = dict(probe_responses or {})
         self._subscribes = 0
         self._handshook = asyncio.Event()
 
@@ -252,6 +256,19 @@ class FakeVm:
             )
         )
 
+    async def _answer_probe(self, request) -> None:
+        status, payload = self.probe_responses[request.value.path]
+        await self.send_frame(
+            ServiceFrame.response(
+                request.stream_id,
+                ApplicationResponse(
+                    status=status,
+                    body=json.dumps(payload).encode(),
+                    end_body=True,
+                ),
+            )
+        )
+
     async def _answer_voice_end_call(self, request) -> None:
         body = json.loads(request.value.body) if request.value.body else {}
         self.voice_end_calls.append(body)
@@ -284,6 +301,8 @@ class FakeVm:
                     await self._answer_chat(frame)
                 elif path == "/chat/subscribe":
                     await self._answer_subscribe(frame)
+                elif path in self.probe_responses:
+                    await self._answer_probe(frame)
                 elif path.startswith("/voice/realtime"):
                     await self._answer_voice_realtime(frame)
                 elif path == "/voice/end-call":
