@@ -226,7 +226,7 @@ if !TOKEN_WAIT! GEQ 10 (
   echo         API のウィンドウにエラーが出ていないか確認してください。
   exit /b 1
 )
-timeout /t 1 /nobreak >nul
+%SystemRoot%\System32\timeout.exe /t 1 /nobreak >nul
 goto :wait_token
 :token_ready
 set /p API_TOKEN=<"%TOKEN_FILE%"
@@ -256,5 +256,5 @@ if !HEALTH_WAIT! GEQ 30 (
   echo         paired が false になります。ペアリングしてから API を再起動してください。
   exit /b 1
 )
-timeout /t 1 /nobreak >nul
+%SystemRoot%\System32\timeout.exe /t 1 /nobreak >nul
 goto :wait_health
