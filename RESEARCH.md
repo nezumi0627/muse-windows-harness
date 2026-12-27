@@ -121,10 +121,21 @@ py probe_session_list.py 281e1da5-fbe2-4c05-b1ff-680cec329372
 
 ### 実測記録
 
-_まだ実測なし。_ `sessions probe`（または `POST /api/sessions/probe`）
-を実行したら、各プローブの `method`・`path`・`status`・`ok`・`summary`
-をここに貼ること。200 が返った場合は配列の全体像（各要素のキー名）
-も記録すること。
+**2026-12-27 17:50 JST、実機（Windows、gadget-777870）で `muse-win-harness sessions probe --session-id 281e1da5-fbe2-4c05-b1ff-680cec329372` を実行。**
+
+```
+GET  /api/session/list                                        -> status=403 ok=False {"kind": "text", "preview": "route not allowed for this credential's scopes"}
+POST /api/session/list                                        -> status=403 ok=False {"kind": "text", "preview": "route not allowed for this credential's scopes"}
+GET  /api/session/list/281e1da5-fbe2-4c05-b1ff-680cec329372   -> status=403 ok=False {"kind": "text", "preview": "route not allowed for this credential's scopes"}
+GET  /chat/history?limit=20                                  -> status=200 ok=True  {"kind": "object", "keys": ["ok", "result"], "preview": "{\"ok\": true, \"result\": {\"channel\": \"all\", \"chat_events\": [{\"agent_id\": \"aba46417-746c-49a6-a23a-326f0c5310ce\", \"chat_context\": {\"chat_kind\": \"direct\", \"device\": \"app-audio\", \"device_id\": \"d99ac213-677"} ..."}
+remote sessions: none found
+```
+
+結論：
+
+- **`/api/session/list` は存在するが、gadget（デバイス）資格情報の scope では呼べない。** 404 ではなく 403 "route not allowed for this credential's scopes" が返るので、ルート自体は daemon にある。Gadget 経路での一覧取得は不可と確定。アプリのユーザーセッション認証（系統 A）なら呼べる可能性は残るが、系統 A のトークン取得は未解決のため検証コストが高い。`sessions.json` の `remote` は空のまま。
+- **`/chat/history?limit=20` は 200 で返る。** gadget 資格情報で履歴が読める。`result` は `{"channel": "all", "chat_events": [...]}` の形で、各イベントに `agent_id`・`chat_context`（`chat_kind: "direct"`、`device: "app-audio"`、`device_id`）が含まれる。どのチャットの履歴か（メインか全部か）はこの呼び出しだけでは未確定。`session_id` パラメータ付きで特定チャットの履歴が取れるかは未検証の次の調査項目。
+- `sessions list` は probe 後も `main` のみ（想定通り）。
 
 REST 候補（`https://muse.ai/api/session/list`、系統 A のユーザーセッション
 認証）は、Noise が不発だった場合の次点。系統 A のトークン取得自体が
