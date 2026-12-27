@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 from pathlib import Path
@@ -21,6 +22,7 @@ from muse_windows_harness import (
     chat,
     chat_interactive,
     service,
+    sessions,
     state,
     wakeword,
 )
@@ -207,6 +209,74 @@ def cmd_wakeword(args) -> int:
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nStopped listening.")
         return 130
+
+
+def _print_probe_result(result: dict, *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    for probe in result["probes"]:
+        summary = probe.get("summary")
+        detail = json.dumps(summary, ensure_ascii=False) if summary else ""
+        error = f" error={probe['error']}" if probe.get("error") else ""
+        print(
+            f"{probe['method']} {probe['path']} -> "
+            f"status={probe['status']} ok={probe['ok']}{error} {detail}"
+        )
+    remote = result.get("remote_sessions")
+    if remote:
+        print(f"remote sessions: {len(remote)} (cached: {result['cached']})")
+        for row in remote:
+            print(f"  {row['id']}  {row.get('title') or ''}")
+    else:
+        print("remote sessions: none found")
+
+
+def cmd_sessions(args) -> int:
+    directory = Path(args.credentials_dir or state.state_dir())
+    command = args.sessions_command
+    try:
+        if command == "list":
+            registry = sessions.SessionRegistry(directory)
+            found = registry.list()
+            if args.json:
+                print(json.dumps({"sessions": found}, ensure_ascii=False, indent=2))
+            else:
+                for entry in found:
+                    last = entry["last_ts"] or "-"
+                    print(
+                        f"{entry['id']}  {entry['title']} "
+                        f"({entry['source']}, {entry['message_count']} messages, {last})"
+                    )
+            return 0
+        if command == "new":
+            created = sessions.SessionRegistry(directory).create(args.title)
+            print(f"{created['id']}  {created['title']}")
+            return 0
+        if command == "rename":
+            renamed = sessions.SessionRegistry(directory).rename(args.id, args.title)
+            print(f"{renamed['id']}  {renamed['title']}")
+            return 0
+        if command == "check":
+            exists = asyncio.run(
+                sessions.check_session_exists(directory, args.id)
+            )
+            print(f"exists: {'true' if exists else 'false'}")
+            return 0 if exists else 3
+        if command == "probe":
+            result = asyncio.run(
+                sessions.probe_sessions(directory, args.session_id)
+            )
+            _print_probe_result(result, as_json=args.json)
+            return 0
+    except chat.ChatError as exc:
+        _explain_chat_error(exc)
+        return 1
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"error: unknown sessions command {command!r}", file=sys.stderr)
+    return 2
 
 
 def cmd_api(args) -> int:
@@ -521,6 +591,74 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the API token once at startup (it also lives in api-token.txt)",
     )
     api_cmd.set_defaults(func=cmd_api)
+
+    sessions_cmd = sub.add_parser(
+        "sessions",
+        help="list and manage chats (sessions): local registry, existence checks, and the session/list probe",
+    )
+    sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)
+
+    sessions_list = sessions_sub.add_parser(
+        "list", help="list sessions: main first, then newest-first"
+    )
+    sessions_list.add_argument(
+        "--json", action="store_true", help="print the list as JSON"
+    )
+    sessions_list.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+
+    sessions_new = sessions_sub.add_parser(
+        "new", help="register a new local session id (the chat itself is created on first send)"
+    )
+    sessions_new.add_argument("--title", default=None, help="title for the new session")
+    sessions_new.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+
+    sessions_rename = sessions_sub.add_parser(
+        "rename", help="change a session's local title only (the VM side is never renamed)"
+    )
+    sessions_rename.add_argument("id", help="session id to rename")
+    sessions_rename.add_argument("title", help="new title")
+    sessions_rename.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+
+    sessions_check = sessions_sub.add_parser(
+        "check", help="check whether Muse has a side chat with this id (exit 0 if it exists, 3 if not)"
+    )
+    sessions_check.add_argument("id", help="session id to check")
+    sessions_check.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+
+    sessions_probe = sessions_sub.add_parser(
+        "probe",
+        help="run the read-only api/session/list probes (RESEARCH.md §1.1) on a non-registering connection",
+    )
+    sessions_probe.add_argument(
+        "--session-id",
+        default=None,
+        help="known session id: also probes GET /api/session/list/<id>",
+    )
+    sessions_probe.add_argument(
+        "--json", action="store_true", help="print the probe result as JSON"
+    )
+    sessions_probe.add_argument(
+        "--credentials-dir",
+        default=None,
+        help="state directory (default: %%LOCALAPPDATA%%\\MuseGadgetPair)",
+    )
+    sessions_cmd.set_defaults(func=cmd_sessions)
 
     return parser
 
