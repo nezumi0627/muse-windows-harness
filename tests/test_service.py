@@ -105,7 +105,10 @@ def test_read_succeeds_in_confirm_mode(tmp_path):
         session, vm, stop, task, vm_task, results = await connected_session(yolo=False)
         try:
             target = tmp_path / "note.txt"
-            target.write_text("hello from disk\n", encoding="utf-8")
+            # Bytes, not text: write_text() translates "\n" to "\r\n" on
+            # Windows, so the file on disk would not contain what the
+            # test asserts file.read returns.
+            target.write_bytes(b"hello from disk\n")
             result = await invoke(vm, results, "file.read", {"path": str(target)})
             assert result["ok"] is True
             assert result["payload"]["content"] == "hello from disk\n"
