@@ -33,6 +33,20 @@ version bump and a note in the README):
 - ``POST /api/yolo`` ``{"enabled"}`` -> ``{"yolo"}``
 - ``GET /api/activity`` ->
   ``{"entries": [{"ts", "command", "result", "ok"}]}``
+- ``GET /api/sessions`` ->
+  ``{"sessions": [{"id", "title", "source", "message_count", "last_ts"}]}``
+  (``source`` is ``main`` / ``local`` / ``remote``; see ``sessions``)
+- ``POST /api/sessions`` ``{"title"?}`` ->
+  ``{"id", "title", "source": "local"}`` (registers a local id; the SDK
+  creates the chat itself on the first send to it)
+- ``POST /api/sessions/{id}/rename`` ``{"title"}`` -> ``{"id", "title"}``
+  (local title only; the VM side is never renamed)
+- ``GET /api/sessions/{id}/exists`` -> ``{"id", "exists": bool}``
+  (``open_side_chat`` on a non-registering connection)
+- ``POST /api/sessions/probe`` ``{"session_id"?}`` ->
+  ``{"probes", "remote_sessions", "cached"}`` (the RESEARCH.md §1.1
+  read-only probes, on a non-registering connection; a session array in
+  any reply is cached as the remote source)
 
 Known limits: message history only holds what this API server itself
 sent and received while running (see ``history``); ``vm_connected``
@@ -51,7 +65,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from muse_windows_harness import (
     __version__,
@@ -59,6 +73,7 @@ from muse_windows_harness import (
     chat,
     history,
     service,
+    sessions,
     state,
 )
 
@@ -371,6 +386,7 @@ class HarnessApi:
         activity_log: activity.ActivityLog | None = None,
         chat_history: history.ChatHistory | None = None,
         serve_start_wait_s: float = 2.0,
+        probe_connection=None,
     ) -> None:
         self.directory = directory or state.state_dir()
         self.token = token or state.get_or_create_api_token(self.directory)
@@ -380,6 +396,10 @@ class HarnessApi:
         self.bridge = ChatBridge(
             self.directory, connection_factory, self.chat_history
         )
+        # An open ChatConnection (or async CM yielding one) for the
+        # sessions probe/exists endpoints; None opens a real
+        # non-registering connection per call. Tests inject a fake here.
+        self._probe_connection = probe_connection
         self.serve_manager = ServeManager(
             self.directory,
             self.yolo_flag,
@@ -399,6 +419,37 @@ class HarnessApi:
             "yolo": self.yolo_flag.enabled,
             "version": __version__,
         }
+
+    def list_sessions(self) -> dict:
+        """The merged session list, freshly read each time."""
+        return {"sessions": sessions.SessionRegistry(self.directory).list()}
+
+    def create_session(self, title: str | None = None) -> dict:
+        return sessions.SessionRegistry(self.directory).create(title)
+
+    def rename_session(self, session_id: str, title: str) -> dict:
+        return sessions.SessionRegistry(self.directory).rename(session_id, title)
+
+    def probe_sessions(self, session_id: str | None = None) -> dict:
+        """Run the §1.1 probes (blocking; the handler thread has no loop)."""
+        return asyncio.run(
+            sessions.probe_sessions(
+                self.directory,
+                session_id,
+                connection=self._probe_connection,
+            )
+        )
+
+    def check_session(self, session_id: str) -> dict:
+        """Whether Muse has this side chat, on a non-registering connection."""
+        exists = asyncio.run(
+            sessions.check_session_exists(
+                self.directory,
+                session_id,
+                connection=self._probe_connection,
+            )
+        )
+        return {"id": session_id, "exists": exists}
 
     def run(self, *, port: int = DEFAULT_PORT) -> None:
         """Serve the API in the foreground until Ctrl-C or :meth:`stop`."""
@@ -506,6 +557,41 @@ class ApiHandler(BaseHTTPRequestHandler):
                 )
             elif method == "GET" and parsed.path == "/api/activity":
                 self._send_json(200, {"entries": api.activity_log.entries()})
+            elif method == "GET" and parsed.path == "/api/sessions":
+                self._send_json(200, api.list_sessions())
+            elif method == "POST" and parsed.path == "/api/sessions":
+                body = self._read_json()
+                title = body.get("title")
+                if title is not None and not isinstance(title, str):
+                    raise _BadRequest("title must be a string")
+                self._send_json(200, api.create_session(title))
+            elif method == "POST" and parsed.path == "/api/sessions/probe":
+                body = self._read_json()
+                session_id = body.get("session_id")
+                if session_id is not None and not isinstance(session_id, str):
+                    raise _BadRequest("session_id must be a string")
+                self._send_json(200, api.probe_sessions(session_id))
+            elif method == "POST" and parsed.path.startswith("/api/sessions/") \
+                    and parsed.path.endswith("/rename"):
+                session_id = unquote(parsed.path[len("/api/sessions/"):-len("/rename")])
+                if not session_id or "/" in session_id:
+                    self._send_json(404, {"error": "not found"})
+                    return
+                body = self._read_json()
+                title = body.get("title")
+                if not isinstance(title, str) or not title.strip():
+                    raise _BadRequest("title is required")
+                try:
+                    self._send_json(200, api.rename_session(session_id, title))
+                except ValueError as exc:
+                    raise _BadRequest(str(exc)) from None
+            elif method == "GET" and parsed.path.startswith("/api/sessions/") \
+                    and parsed.path.endswith("/exists"):
+                session_id = unquote(parsed.path[len("/api/sessions/"):-len("/exists")])
+                if not session_id or "/" in session_id:
+                    self._send_json(404, {"error": "not found"})
+                    return
+                self._send_json(200, api.check_session(session_id))
             elif method == "POST" and parsed.path == "/api/chat":
                 body = self._read_json()
                 message = body.get("message")
