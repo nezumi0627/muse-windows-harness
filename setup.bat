@@ -163,7 +163,7 @@ REM ============================================================================
 :build_desktop
 where cargo >nul 2>nul
 if errorlevel 1 (
-  echo [WARN] Rust (cargo) が見つかりません。デスクトップアプリのビルドを
+  echo [WARN] Rust（cargo）が見つかりません。デスクトップアプリのビルドを
   echo       スキップします。後から https://rustup.rs/ で Rust を入れて、
   echo       このスクリプトをもう一度実行するか、手動でビルドしてください:
   echo         git clone https://github.com/nezumi0627/muse-windows-harness-desktop.git
