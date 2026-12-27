@@ -431,11 +431,26 @@ async def send_and_wait(
 
 
 def _ack_result(ack: dict) -> dict:
-    """Muse's acknowledgement payload, with its message id checked."""
-    result = acknowledgement(ack).get("result", {})
-    if not isinstance(result, dict) or not result.get("message_id"):
-        raise ChatError("Muse accepted the message without an acknowledgement")
-    return result
+    """Muse's acknowledgement payload, with its message id checked.
+
+    Mirrors the vendored reader's rules (``muse_turn._acknowledged_message_ids``,
+    the same check the CLI's ``send_and_wait`` applies): the id may live under
+    ``"result"`` or at the top level, and either ``message_id`` or
+    ``reply_to_message_id`` names the user message. The returned dict always
+    carries ``message_id`` — normalized from ``reply_to_message_id`` when that
+    is the one present — so callers such as ``api.ChatBridge.send`` and the
+    CLI's ``--send-only`` (both read ``["message_id"]``) keep working unchanged.
+    """
+    try:
+        response = acknowledgement(ack)
+        _acknowledged_message_ids(response)
+    except ValueError:
+        raise ChatError("Muse accepted the message without an acknowledgement") from None
+    result = response.get("result", response)
+    normalized = dict(result)
+    if not isinstance(normalized.get("message_id"), str) or not normalized["message_id"]:
+        normalized["message_id"] = result["reply_to_message_id"]
+    return normalized
 
 
 async def _subscribe_discard(

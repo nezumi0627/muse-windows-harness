@@ -390,6 +390,45 @@ def test_chat_fresh_side_chat_send_returns_200(tmp_path):
         server.close()
 
 
+def test_chat_reply_to_message_id_ack_returns_200(tmp_path):
+    """POST /api/chat accepts a side-chat ack naming only reply_to_message_id.
+
+    Live 2026-12-27: the VM's side-chat ack carries the user message id as
+    ``reply_to_message_id`` (no ``message_id``), which the CLI's reader
+    accepts but the API's old ack check rejected with 502 "accepted the
+    message without an acknowledgement" — even though the message arrived.
+    The API normalizes the id to ``message_id`` in its answer.
+    """
+    box: dict = {}
+
+    async def factory():
+        session, vm, stop, task, vm_task = await connected_session(
+            ANSWER,
+            ack={"reply_to_message_id": "u9", "session_id": "side-1"},
+        )
+        box["session"] = session
+        box["stop"] = stop
+        box["task"] = task
+        box["vm_task"] = vm_task
+        return chat.ChatConnection(session, stop, task)
+
+    server = RunningApi(tmp_path, connection_factory=factory)
+    try:
+        status, payload = server.call(
+            "POST", "/api/chat", {"message": "やあ", "session": "side-1"}
+        )
+        assert status == 200
+        assert payload == {"message_id": "u9", "session_id": "side-1"}
+    finally:
+        loop = server.obj.bridge._loop
+        if box and loop is not None:
+            async def cleanup():
+                await close(box["session"], box["stop"], box["task"], box["vm_task"])
+
+            asyncio.run_coroutine_threadsafe(cleanup(), loop).result(10)
+        server.close()
+
+
 def test_chat_rejected_by_muse_is_502(tmp_path):
     """A VM refusal of /chat/stream surfaces as 502, not 500."""
     box: dict = {}

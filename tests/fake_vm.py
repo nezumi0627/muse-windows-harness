@@ -60,6 +60,7 @@ class FakeVm:
         ws: Pipe,
         *,
         ack: dict | None = None,
+        ack_bare: bool = False,
         events: list[dict] | None = None,
         subscribe_status: int = 200,
         subscribe_404_once: bool = False,
@@ -79,6 +80,9 @@ class FakeVm:
         # (call_id, thread_id, started_at, ended_at) of every /voice/end-call.
         self.voice_end_calls: list[dict] = []
         self.ack = ack or {"message_id": "u1", "session_id": "main"}
+        # When True the ack goes out bare, with no {"result": ...} wrapper,
+        # like some real VM acks do.
+        self.ack_bare = ack_bare
         self.events = list(events or [])
         self.subscribe_status = subscribe_status
         self.subscribe_404_once = subscribe_404_once
@@ -165,7 +169,9 @@ class FakeVm:
                 request.stream_id,
                 ApplicationResponse(
                     status=self.chat_status,
-                    body=json.dumps({"result": self.ack}).encode(),
+                    body=json.dumps(
+                        self.ack if self.ack_bare else {"result": self.ack}
+                    ).encode(),
                     end_body=True,
                 ),
             )

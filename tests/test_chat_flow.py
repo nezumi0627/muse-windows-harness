@@ -69,7 +69,8 @@ def run(coro):
     return asyncio.run(asyncio.wait_for(coro, 30))
 
 
-async def connected_session(vm_events, *, ack=None, subscribe_status=200,
+async def connected_session(vm_events, *, ack=None, ack_bare=False,
+                            subscribe_status=200,
                             subscribe_404_once=False, chat_status=200):
     """A registered LinkSession talking to a fake VM, plus its stop/task."""
     device_ws, vm_ws = make_pipes()
@@ -88,6 +89,7 @@ async def connected_session(vm_events, *, ack=None, subscribe_status=200,
     vm = FakeVm(
         vm_ws,
         ack=ack,
+        ack_bare=ack_bare,
         events=vm_events,
         subscribe_status=subscribe_status,
         subscribe_404_once=subscribe_404_once,
@@ -228,6 +230,60 @@ def test_send_only_subscription_failure_means_the_message_was_not_sent():
             with pytest.raises(chat.ChatError, match="could not follow"):
                 await chat.send_only(session, "hello", "side-1")
             assert vm.chat_requests == [("POST", "/chat/subscribe", {"session_id": "side-1"})]
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
+def test_send_only_accepts_reply_to_message_id_as_the_ack_id():
+    """A side-chat ack naming the message only via reply_to_message_id.
+
+    The real VM's side-chat ack carries the user message id that way; the
+    CLI's reader accepts it, so send_only must too. The returned dict is
+    normalized to message_id for callers that read ["message_id"].
+    """
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [], ack={"reply_to_message_id": "u9", "session_id": "side-1"}
+        )
+        try:
+            ack = await chat.send_only(session, "hello", "side-1")
+            assert ack["message_id"] == "u9"
+            assert ack["session_id"] == "side-1"
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
+def test_send_only_accepts_an_ack_without_a_result_wrapper():
+    """An ack with the id at the top level, no {"result": ...} wrapper."""
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [],
+            ack={"reply_to_message_id": "u9", "session_id": "side-1"},
+            ack_bare=True,
+        )
+        try:
+            ack = await chat.send_only(session, "hello", "side-1")
+            assert ack["message_id"] == "u9"
+            assert ack["session_id"] == "side-1"
+        finally:
+            await close(session, stop, task, vm_task)
+
+    run(scenario())
+
+
+def test_send_only_still_rejects_an_ack_with_no_message_id():
+    """An ack naming no user message id at all is still a failure."""
+    async def scenario():
+        session, vm, stop, task, vm_task = await connected_session(
+            [], ack={"session_id": "side-1"}
+        )
+        try:
+            with pytest.raises(chat.ChatError, match="without an acknowledgement"):
+                await chat.send_only(session, "hello", "side-1")
         finally:
             await close(session, stop, task, vm_task)
 
